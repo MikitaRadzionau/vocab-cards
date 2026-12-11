@@ -1,0 +1,38 @@
+{
+  "id": "./",
+  "name": "Слова — карточки английского",
+  "short_name": "Слова",
+  "description": "Офлайн-тренажёр английских слов с интервальным повторением и резервными копиями.",
+  "start_url": "./index.html",
+  "scope": "./",
+  "display": "standalone",
+  "display_override": ["standalone", "minimal-ui"],
+  "orientation": "portrait-primary",
+  "background_color": "#eef2f7",
+  "theme_color": "#1f3a5f",
+  "lang": "ru",
+  "dir": "ltr",
+  "categories": ["education", "productivity"],
+  "icons": [
+    { "src": "./icons/icon-192.png", "sizes": "192x192", "type": "image/png", "purpose": "any" },
+    { "src": "./icons/icon-512.png", "sizes": "512x512", "type": "image/png", "purpose": "any" },
+    { "src": "./icons/icon-192.png", "sizes": "192x192", "type": "image/png", "purpose": "maskable" },
+    { "src": "./icons/icon-512.png", "sizes": "512x512", "type": "image/png", "purpose": "maskable" }
+  ],
+  "shortcuts": [
+    {
+      "name": "Учить слова",
+      "short_name": "Учить",
+      "description": "Открыть тренировку",
+      "url": "./index.html?tab=study",
+      "icons": [{ "src": "./icons/icon-192.png", "sizes": "192x192", "type": "image/png" }]
+    },
+    {
+      "name": "Добавить слово",
+      "short_name": "Добавить",
+      "description": "Добавить новую карточку",
+      "url": "./index.html?tab=add",
+      "icons": [{ "src": "./icons/icon-192.png", "sizes": "192x192", "type": "image/png" }]
+    }
+  ]
+}

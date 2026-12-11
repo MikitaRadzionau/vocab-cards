@@ -1,0 +1,223 @@
+<!DOCTYPE html>
+<html lang="ru">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<meta name="description" content="Офлайн-тренажёр английских слов с интервальным повторением и резервными копиями.">
+<meta name="color-scheme" content="light dark">
+<meta name="theme-color" content="#eef2f7" id="themeColorMeta">
+<script>
+(function () {
+  try {
+    var saved = JSON.parse(localStorage.getItem('cards-meta-v1') || '{}');
+    var preference = saved && saved.theme;
+    var theme = (preference === 'light' || preference === 'dark')
+      ? preference
+      : (window.matchMedia && window.matchMedia('(prefers-color-scheme: dark)').matches ? 'dark' : 'light');
+    document.documentElement.dataset.theme = theme;
+    var themeMeta = document.getElementById('themeColorMeta');
+    if (themeMeta) themeMeta.setAttribute('content', theme === 'dark' ? '#0e1621' : '#eef2f7');
+  } catch (error) { /* localStorage может быть недоступен */ }
+})();
+</script>
+<meta name="mobile-web-app-capable" content="yes">
+<meta name="apple-mobile-web-app-capable" content="yes">
+<meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
+<meta name="apple-mobile-web-app-title" content="Слова">
+<link rel="manifest" href="./manifest.webmanifest">
+<link rel="icon" type="image/png" sizes="192x192" href="./icons/icon-192.png">
+<link rel="apple-touch-icon" href="./icons/icon-192.png">
+<link rel="stylesheet" href="./style.css">
+<title>Слова — карточки английского</title>
+</head>
+<body>
+<header class="app-header">
+  <div class="brand">
+    <h1>Слова</h1>
+    <p id="headerMeta" class="header-meta">Офлайн-тренажёр</p>
+  </div>
+  <div class="header-mark" aria-hidden="true">A<span>a</span></div>
+</header>
+
+<div id="backupBanner" class="banner" hidden>
+  <div class="banner-text">
+    <strong>Пора сохранить прогресс</strong>
+    <span id="backupBannerText"></span>
+  </div>
+  <div class="banner-actions">
+    <button type="button" id="backupNowBtn" class="btn small primary">Сохранить</button>
+    <button type="button" id="backupLaterBtn" class="btn small ghost">Позже</button>
+  </div>
+</div>
+
+<main>
+  <section id="view-study" aria-labelledby="studyTitle">
+    <h2 class="visually-hidden" id="studyTitle">Тренировка</h2>
+
+    <div class="study-stats" aria-live="polite">
+      <div><span>На сегодня</span><strong id="studyDue">0</strong></div>
+      <div><span>Новых</span><strong id="studyNew">0</strong></div>
+      <div><span>Выучено</span><strong id="studyLearned">0</strong></div>
+    </div>
+
+    <div id="studyArea" hidden>
+      <div id="card" class="flashcard" tabindex="0" role="button" aria-label="Показать перевод">
+        <div class="inner" aria-hidden="true">
+          <div class="face front">
+            <span id="frontWord" class="word"></span>
+            <span id="frontTranscription" class="transcription"></span>
+            <span class="hint">Нажми, чтобы увидеть перевод</span>
+          </div>
+          <div class="face back">
+            <span id="backWord" class="word"></span>
+            <span id="backExample" class="example"></span>
+          </div>
+        </div>
+      </div>
+
+      <div id="answers" class="answers" hidden>
+        <button type="button" data-rating="again" class="rate again"><span>Снова</span><small>забыл</small></button>
+        <button type="button" data-rating="hard" class="rate hard"><span>Трудно</span><small>с трудом</small></button>
+        <button type="button" data-rating="good" class="rate good"><span>Хорошо</span><small>помню</small></button>
+        <button type="button" data-rating="easy" class="rate easy"><span>Легко</span><small>сразу</small></button>
+      </div>
+      <p id="counter" class="counter" aria-live="polite"></p>
+    </div>
+
+    <div id="studyEmpty" class="empty-state" hidden>
+      <div class="empty-icon" aria-hidden="true">✓</div>
+      <h2>На сегодня всё</h2>
+      <p>Повторений больше нет. Добавьте новые слова или возвращайтесь позже.</p>
+      <button type="button" class="btn primary" data-action="add">Добавить слово</button>
+    </div>
+  </section>
+
+  <section id="view-cards" hidden>
+    <div class="list-head">
+      <div>
+        <h2>Мои слова</h2>
+        <p id="listSummary" class="muted"></p>
+      </div>
+      <button type="button" class="btn primary icon-btn" data-action="add" aria-label="Добавить слово">＋</button>
+    </div>
+
+    <div class="search-wrap">
+      <span class="search-icon" aria-hidden="true">⌕</span>
+      <input id="search" type="search" placeholder="Поиск по словам и переводу" autocomplete="off" enterkeyhint="search" aria-label="Поиск">
+    </div>
+
+    <div class="filters" role="group" aria-label="Фильтр карточек">
+      <button type="button" class="chip-btn active" data-filter="all">Все <span id="countAll">0</span></button>
+      <button type="button" class="chip-btn" data-filter="due">На сегодня <span id="countDue">0</span></button>
+      <button type="button" class="chip-btn" data-filter="learned">Выученные <span id="countLearned">0</span></button>
+      <button type="button" class="chip-btn" data-filter="new">Новые <span id="countNew">0</span></button>
+    </div>
+
+    <ul id="words" class="word-list"></ul>
+
+    <div id="listEmpty" class="empty-state compact" hidden>
+      <p id="listEmptyText">Пока нет карточек.</p>
+      <button type="button" class="btn primary" data-action="add">Добавить слово</button>
+    </div>
+  </section>
+
+  <section id="view-settings" hidden>
+    <h2>Прогресс</h2>
+    <div class="panel">
+      <div class="stats-grid">
+        <div><span>Всего</span><strong id="statTotal">0</strong></div>
+        <div><span>На сегодня</span><strong id="statDue">0</strong></div>
+        <div><span>Новых</span><strong id="statNew">0</strong></div>
+        <div><span>Выучено</span><strong id="statLearned">0</strong></div>
+      </div>
+    </div>
+
+    <h2>Резервная копия</h2>
+    <div class="panel">
+      <p class="muted" id="backupStatus"></p>
+      <button type="button" id="exportBtn" class="btn primary block">Сохранить копию (.json)</button>
+      <button type="button" id="importBtn" class="btn secondary block">Импортировать из файла</button>
+      <input type="file" id="importInput" accept=".json,application/json" hidden>
+      <p class="hint-text">На телефоне откроется системное меню «Поделиться», и файл можно сохранить в «Файлы», облако или мессенджер.</p>
+    </div>
+
+    <h2>Оформление</h2>
+    <div class="panel">
+      <div class="segmented" id="themeChoices" role="group" aria-label="Тема">
+        <button type="button" data-theme-choice="auto">Авто</button>
+        <button type="button" data-theme-choice="light">Светлая</button>
+        <button type="button" data-theme-choice="dark">Тёмная</button>
+      </div>
+    </div>
+
+    <h2>Приложение</h2>
+    <div class="panel">
+      <button type="button" id="installBtn" class="btn secondary block" hidden>Установить на устройство</button>
+      <p class="muted small-text">Работает офлайн. Данные хранятся только на этом устройстве — делайте резервные копии.</p>
+      <p class="muted small-text">На iPhone установка: «Поделиться» → «На экран „Домой“».</p>
+      <p class="muted small-text">Версия 2.0 · интервальное повторение SM-2</p>
+    </div>
+  </section>
+</main>
+
+<nav class="tabbar" aria-label="Навигация">
+  <button type="button" data-tab="study" class="active"><span class="tab-icon" aria-hidden="true">▣</span><span>Учить</span></button>
+  <button type="button" data-tab="cards"><span class="tab-icon" aria-hidden="true">☰</span><span>Слова</span></button>
+  <button type="button" data-action="add" class="tab-add"><span class="tab-icon" aria-hidden="true">＋</span><span>Добавить</span></button>
+  <button type="button" data-tab="settings"><span class="tab-icon" aria-hidden="true">⚙</span><span>Ещё</span></button>
+</nav>
+
+<dialog id="wordDialog" class="sheet">
+  <form id="wordForm" novalidate>
+    <div class="dialog-head">
+      <h2 id="wordDialogTitle">Новая карточка</h2>
+      <button type="button" class="close-btn" data-close-dialog aria-label="Закрыть">✕</button>
+    </div>
+    <label class="field">Слово *
+      <input id="fFront" type="text" autocomplete="off" autocapitalize="off" spellcheck="false" placeholder="например, resilient" required>
+    </label>
+    <label class="field">Перевод *
+      <input id="fBack" type="text" autocomplete="off" placeholder="например, устойчивый">
+    </label>
+    <label class="field">Транскрипция
+      <input id="fTranscription" type="text" autocomplete="off" placeholder="/rɪˈzɪliənt/">
+    </label>
+    <label class="field">Пример
+      <textarea id="fExample" rows="2" placeholder="She remained resilient through hard times."></textarea>
+    </label>
+    <p id="wordFormError" class="form-error" role="alert"></p>
+    <div class="dialog-actions">
+      <button type="button" class="btn ghost" data-close-dialog>Отмена</button>
+      <button type="submit" class="btn primary">Сохранить</button>
+    </div>
+  </form>
+</dialog>
+
+<dialog id="confirmDialog" class="sheet small">
+  <h2 id="confirmTitle">Подтвердите действие</h2>
+  <p id="confirmMessage"></p>
+  <div class="dialog-actions">
+    <button type="button" id="confirmCancel" class="btn ghost">Отмена</button>
+    <button type="button" id="confirmOk" class="btn danger">Удалить</button>
+  </div>
+</dialog>
+
+<dialog id="importDialog" class="sheet">
+  <div class="dialog-head">
+    <h2>Импорт резервной копии</h2>
+    <button type="button" class="close-btn" id="importClose" aria-label="Закрыть">✕</button>
+  </div>
+  <p id="importSummary"></p>
+  <p id="importWarning" class="muted small-text"></p>
+  <div class="dialog-actions column">
+    <button type="button" id="importMerge" class="btn primary block">Объединить с текущими</button>
+    <button type="button" id="importReplace" class="btn danger-outline block">Перезаписать текущую базу</button>
+  </div>
+</dialog>
+
+<div id="toastHost" class="toast-host" aria-live="polite" aria-atomic="true"></div>
+
+<noscript><p class="noscript">Для работы приложения нужен JavaScript.</p></noscript>
+<script src="./app.js"></script>
+</body>
+</html>
