@@ -9,6 +9,11 @@ const META_KEY = 'cards-meta-v1';
 const LEGACY_INTERVALS = [0, 1, 3, 7, 14, 30];
 const DEFAULT_META = { lastBackupAt: 0, backupSnoozeUntil: 0, theme: 'auto' };
 const RATING_LABELS = { again: 'Снова', hard: 'Трудно', good: 'Хорошо', easy: 'Легко' };
+const ACTIVITY_DB = 'vocab-cards-activity';
+const ACTIVITY_STORE = 'activity';
+const ACTIVITY_DB_VERSION = 1;
+const HARD_INTERVAL_CAP = 7;
+const DIFFICULT_EF = 2.1;
 
 const $ = (sel, root = document) => root.querySelector(sel);
 const $$ = (sel, root = document) => Array.from(root.querySelectorAll(sel));
@@ -25,6 +30,11 @@ let pendingImport = null;
 let confirmAction = null;
 let activeFilter = 'all';
 let deferredInstallPrompt = null;
+let activity = new Map();
+let activityDb = null;
+let activityDbPromise = null;
+let activityWriteErrorShown = false;
+let studyMode = 'due';
 
 /* ===== Утилиты ===== */
 function storageGet(key) {
@@ -72,6 +82,21 @@ function localDateStamp(date = new Date()) {
   const d = String(date.getDate()).padStart(2, '0');
   return `${y}-${m}-${d}`;
 }
+function dateKeyToLocalDate(key) {
+  const [year, month, day] = String(key).split('-').map(Number);
+  return new Date(year, month - 1, day, 12, 0, 0, 0);
+}
+function shiftDateKey(key, delta) {
+  const date = dateKeyToLocalDate(key);
+  date.setDate(date.getDate() + delta);
+  return localDateStamp(date);
+}
+function isValidDateKey(key) {
+  if (!/^\d{4}-\d{2}-\d{2}$/.test(String(key))) return false;
+  const [year, month, day] = String(key).split('-').map(Number);
+  const date = new Date(year, month - 1, day, 12, 0, 0, 0);
+  return date.getFullYear() === year && date.getMonth() === month - 1 && date.getDate() === day;
+}
 function endOfToday() {
   const date = new Date();
   date.setHours(23, 59, 59, 999);
@@ -116,6 +141,9 @@ function normalizeCard(raw) {
   if (!lastReviewedAt && (repetition > 0 || (legacyBox !== null && legacyBox > 0))) {
     lastReviewedAt = asNumber(raw.updatedAt) || createdAt;
   }
+  const firstReviewedAt = asNumber(raw.firstReviewedAt) || lastReviewedAt || 0;
+  const lapses = Math.max(0, Math.round(asNumber(raw.lapses)));
+  const lastRating = RATING_LABELS[raw.lastRating] ? raw.lastRating : '';
 
   return {
     id: raw.id !== undefined && raw.id !== null && String(raw.id) !== '' ? String(raw.id) : uid(),
@@ -129,7 +157,10 @@ function normalizeCard(raw) {
     nextReviewDate: asNumber(raw.nextReviewDate) || asNumber(raw.due),
     createdAt,
     updatedAt: asNumber(raw.updatedAt) || createdAt,
-    lastReviewedAt
+    lastReviewedAt,
+    firstReviewedAt,
+    lapses,
+    lastRating
   };
 }
 
@@ -146,6 +177,9 @@ function normalizeCards(list) {
       const loser = winner === card ? prev : card;
       if (!winner.transcription) winner.transcription = loser.transcription;
       if (!winner.example) winner.example = loser.example;
+      if (!winner.firstReviewedAt) winner.firstReviewedAt = loser.firstReviewedAt;
+      if (!winner.lastRating) winner.lastRating = loser.lastRating;
+      winner.lapses = Math.max(asNumber(winner.lapses), asNumber(loser.lapses));
       out[index] = winner;
     } else {
       indexById.set(card.id, out.length);
@@ -205,11 +239,17 @@ function dueTotal() {
 }
 function newTotal() { return cards.filter(card => !card.lastReviewedAt).length; }
 function learnedTotal() { return cards.filter(isLearned).length; }
+function isDifficult(card) {
+  return (card.easeFactor || 2.5) < DIFFICULT_EF
+    || ((card.lapses || 0) >= 2 && (card.repetition || 0) < 5);
+}
+function difficultTotal() { return cards.filter(isDifficult).length; }
 
 function updateStats() {
   const due = dueTotal();
   const fresh = newTotal();
   const learned = learnedTotal();
+  const difficult = difficultTotal();
   const values = {
     studyDue: due,
     studyNew: fresh,
@@ -221,18 +261,265 @@ function updateStats() {
     countAll: cards.length,
     countDue: due,
     countLearned: learned,
-    countNew: fresh
+    countNew: fresh,
+    countDifficult: difficult,
+    studyDifficultCount: difficult
   };
   Object.entries(values).forEach(([id, value]) => {
     const el = document.getElementById(id);
     if (el) el.textContent = String(value);
   });
+  const difficultBtn = $('#difficultStudyBtn');
+  if (difficultBtn) difficultBtn.hidden = difficult === 0;
+  updateStudyModeUI();
   const headerMeta = $('#headerMeta');
   if (headerMeta) {
     headerMeta.textContent = cards.length
       ? `${due ? `${due} к повторению` : 'Всё повторено'} · ${wordCount(cards.length)}`
       : 'Офлайн-тренажёр';
   }
+}
+
+/* ===== Активность (IndexedDB) ===== */
+function idbRequest(request) {
+  return new Promise((resolve, reject) => {
+    request.onsuccess = () => resolve(request.result);
+    request.onerror = () => reject(request.error || new Error('idb-request-failed'));
+  });
+}
+function idbTransactionDone(tx) {
+  return new Promise((resolve, reject) => {
+    tx.oncomplete = () => resolve();
+    tx.onerror = () => reject(tx.error || new Error('idb-transaction-failed'));
+    tx.onabort = () => reject(tx.error || new Error('idb-transaction-aborted'));
+  });
+}
+function openActivityDb() {
+  if (activityDb) return Promise.resolve(activityDb);
+  if (activityDbPromise) return activityDbPromise;
+  activityDbPromise = new Promise((resolve, reject) => {
+    if (!('indexedDB' in window)) {
+      reject(new Error('IndexedDB недоступен'));
+      return;
+    }
+    let request;
+    try {
+      request = indexedDB.open(ACTIVITY_DB, ACTIVITY_DB_VERSION);
+    } catch (error) {
+      reject(error);
+      return;
+    }
+    request.onupgradeneeded = () => {
+      const db = request.result;
+      if (!db.objectStoreNames.contains(ACTIVITY_STORE)) {
+        db.createObjectStore(ACTIVITY_STORE, { keyPath: 'date' });
+      }
+    };
+    request.onsuccess = () => {
+      activityDb = request.result;
+      resolve(activityDb);
+    };
+    request.onerror = () => reject(request.error || new Error('Не удалось открыть IndexedDB'));
+    request.onblocked = () => reject(new Error('IndexedDB заблокирован'));
+  });
+  return activityDbPromise;
+}
+function normalizeActivityRecord(raw) {
+  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return null;
+  const date = String(raw.date || '').trim();
+  if (!isValidDateKey(date)) return null;
+  const again = clamp(Math.round(asNumber(raw.again)), 0, 100000);
+  const hard = clamp(Math.round(asNumber(raw.hard)), 0, 100000);
+  const good = clamp(Math.round(asNumber(raw.good)), 0, 100000);
+  const easy = clamp(Math.round(asNumber(raw.easy)), 0, 100000);
+  const total = clamp(Math.max(Math.round(asNumber(raw.total)), again + hard + good + easy), 0, 400000);
+  if (!total) return null;
+  return {
+    date,
+    total,
+    again,
+    hard,
+    good,
+    easy,
+    newCards: clamp(Math.round(asNumber(raw.newCards)), 0, total),
+    updatedAt: asNumber(raw.updatedAt) || Date.now()
+  };
+}
+function normalizeActivityList(list) {
+  const byDate = new Map();
+  for (const raw of Array.isArray(list) ? list : []) {
+    const record = normalizeActivityRecord(raw);
+    if (!record) continue;
+    const existing = byDate.get(record.date);
+    if (!existing || record.total > existing.total) byDate.set(record.date, record);
+  }
+  return [...byDate.values()].sort((a, b) => a.date.localeCompare(b.date));
+}
+function activityList() {
+  return [...activity.values()].sort((a, b) => a.date.localeCompare(b.date));
+}
+async function loadActivity() {
+  try {
+    const db = await openActivityDb();
+    const tx = db.transaction(ACTIVITY_STORE, 'readonly');
+    const done = idbTransactionDone(tx);
+    const records = await idbRequest(tx.objectStore(ACTIVITY_STORE).getAll());
+    await done;
+    activity = new Map(normalizeActivityList(records).map(record => [record.date, record]));
+  } catch (error) {
+    console.warn('Не удалось загрузить историю активности:', error);
+    activity = new Map();
+  }
+}
+function handleActivityWriteError(error) {
+  console.warn('Не удалось сохранить историю активности:', error);
+  if (activityWriteErrorShown) return;
+  activityWriteErrorShown = true;
+  toast('Не удалось сохранить статистику активности', 'error', 4000);
+}
+async function persistActivity(record) {
+  try {
+    const db = await openActivityDb();
+    const tx = db.transaction(ACTIVITY_STORE, 'readwrite');
+    const done = idbTransactionDone(tx);
+    tx.objectStore(ACTIVITY_STORE).put(record);
+    await done;
+  } catch (error) {
+    handleActivityWriteError(error);
+  }
+}
+async function persistActivityRecords(records, options = {}) {
+  try {
+    const db = await openActivityDb();
+    const tx = db.transaction(ACTIVITY_STORE, 'readwrite');
+    const done = idbTransactionDone(tx);
+    const store = tx.objectStore(ACTIVITY_STORE);
+    if (options.replace) store.clear();
+    for (const record of records) store.put(record);
+    await done;
+  } catch (error) {
+    handleActivityWriteError(error);
+  }
+}
+function recordActivity(rating, isNew) {
+  const date = localDateStamp();
+  const record = activity.get(date) || {
+    date,
+    total: 0,
+    again: 0,
+    hard: 0,
+    good: 0,
+    easy: 0,
+    newCards: 0,
+    updatedAt: 0
+  };
+  record[rating] = (record[rating] || 0) + 1;
+  record.total += 1;
+  if (isNew) record.newCards += 1;
+  record.updatedAt = Date.now();
+  activity.set(date, record);
+  persistActivity(record);
+  renderStreak();
+}
+function mergeActivityRecords(incoming) {
+  let changed = false;
+  for (const record of incoming) {
+    const current = activity.get(record.date);
+    if (!current || record.total > current.total) {
+      activity.set(record.date, record);
+      changed = true;
+    }
+  }
+  return changed;
+}
+function replaceActivityRecords(incoming) {
+  activity = new Map(incoming.map(record => [record.date, record]));
+}
+function activeDateSet() {
+  const active = new Set();
+  for (const [date, record] of activity) {
+    if ((record.total || 0) > 0) active.add(date);
+  }
+  return active;
+}
+function computeStreak() {
+  const active = activeDateSet();
+  const today = localDateStamp();
+  let cursor = active.has(today) ? today : shiftDateKey(today, -1);
+  let current = 0;
+  while (active.has(cursor)) {
+    current += 1;
+    cursor = shiftDateKey(cursor, -1);
+  }
+
+  const sorted = [...active].sort();
+  let best = 0;
+  let run = 0;
+  let previous = '';
+  for (const date of sorted) {
+    if (previous && shiftDateKey(previous, 1) === date) run += 1;
+    else run = 1;
+    if (run > best) best = run;
+    previous = date;
+  }
+
+  return { current, best, activeDays: active.size, todayActive: active.has(today) };
+}
+function renderStreak() {
+  const stats = computeStreak();
+  const currentEl = $('#streakCurrent');
+  const bestEl = $('#streakBest');
+  const daysEl = $('#streakDays');
+  const hint = $('#streakHint');
+  const badge = $('#streakBadge');
+
+  if (currentEl) currentEl.textContent = String(stats.current);
+  if (bestEl) bestEl.textContent = String(stats.best);
+  if (daysEl) daysEl.textContent = String(stats.activeDays);
+
+  if (badge) {
+    badge.hidden = stats.current === 0;
+    badge.textContent = stats.current ? `🔥 ${stats.current}` : '';
+    badge.title = stats.current ? `Текущая серия: ${dayCount(stats.current)}` : '';
+    badge.setAttribute('aria-label', stats.current ? `Текущая серия: ${dayCount(stats.current)}` : '');
+  }
+
+  if (hint) {
+    if (stats.todayActive) hint.textContent = 'Сегодня уже занимались — серия продолжается.';
+    else if (stats.current > 0) hint.textContent = 'Позанимайтесь сегодня, чтобы продлить серию.';
+    else hint.textContent = 'Одно повторение сегодня — и серия начнётся.';
+  }
+
+  renderHeatmap(stats);
+}
+function renderHeatmap(stats) {
+  const host = $('#heatmap');
+  if (!host) return;
+  const todayKey = localDateStamp();
+  const today = dateKeyToLocalDate(todayKey);
+  const mondayOffset = (today.getDay() + 6) % 7;
+  const end = new Date(today);
+  end.setDate(end.getDate() + (6 - mondayOffset));
+  const start = new Date(end);
+  start.setDate(start.getDate() - 83);
+
+  const cells = [];
+  for (let cursor = new Date(start); cursor <= end; cursor.setDate(cursor.getDate() + 1)) {
+    const key = localDateStamp(cursor);
+    const record = activity.get(key);
+    const total = record ? record.total : 0;
+    const level = total === 0 ? 0 : total < 5 ? 1 : total < 10 ? 2 : total < 20 ? 3 : 4;
+    const cell = document.createElement('span');
+    cell.className = `heatmap-day level-${level}${key > todayKey ? ' future' : ''}`;
+    const label = total
+      ? `${formatDate(cursor.getTime())}: ${total} ${plural(total, 'повторение', 'повторения', 'повторений')}`
+      : `${formatDate(cursor.getTime())}: нет активности`;
+    cell.title = label;
+    cells.push(cell);
+  }
+  host.replaceChildren(...cells);
+  const activeLabel = `${stats.activeDays} ${plural(stats.activeDays, 'активный день', 'активных дня', 'активных дней')}`;
+  host.setAttribute('aria-label', `Активность за последние 12 недель: ${activeLabel}`);
 }
 
 /* ===== Напоминание о резервной копии ===== */
@@ -274,28 +561,38 @@ function snoozeBackup() {
 /* ===== Интервальное повторение (SM-2) ===== */
 function applyRating(card, rating) {
   const now = Date.now();
-  const quality = { again: 0, hard: 3, good: 4, easy: 5 }[rating];
-  let interval = card.interval || 0;
-  let repetition = card.repetition || 0;
+  const beforeInterval = Math.max(0, card.interval || 0);
+  let interval = beforeInterval;
+  let repetition = Math.max(0, card.repetition || 0);
   let easeFactor = card.easeFactor || 2.5;
+  let requeue = false;
 
-  if (quality < 3) {
+  if (rating === 'again') {
+    card.lapses = (card.lapses || 0) + 1;
     repetition = 0;
     interval = 0;
-    easeFactor = Math.max(1.3, easeFactor - 0.2);
+    easeFactor = clamp(easeFactor - 0.2, 1.3, 2.8);
     card.nextReviewDate = now + 10 * MINUTE;
-  } else {
-    if (repetition === 0) {
-      interval = rating === 'easy' ? 4 : 1;
-    } else if (repetition === 1) {
-      interval = rating === 'easy' ? 10 : 6;
-    } else {
-      const factor = rating === 'hard' ? 0.85 : rating === 'easy' ? 1.3 : 1;
-      interval = Math.max(1, Math.round(interval * easeFactor * factor));
-    }
+    requeue = true;
+  } else if (rating === 'hard') {
+    easeFactor = clamp(easeFactor - 0.15, 1.3, 2.8);
     repetition += 1;
-    easeFactor += 0.1 - (5 - quality) * (0.08 + (5 - quality) * 0.02);
-    easeFactor = clamp(easeFactor, 1.3, 2.8);
+    interval = beforeInterval <= 1
+      ? 1
+      : Math.min(HARD_INTERVAL_CAP, Math.max(1, Math.round(beforeInterval * 0.7)));
+    card.nextReviewDate = now + interval * DAY;
+  } else if (rating === 'easy') {
+    if (repetition === 0) interval = 4;
+    else if (repetition === 1) interval = 10;
+    else interval = Math.min(3650, Math.max(1, Math.round(beforeInterval * easeFactor * 1.3)));
+    repetition += 1;
+    easeFactor = clamp(easeFactor + 0.1, 1.3, 2.8);
+    card.nextReviewDate = now + interval * DAY;
+  } else {
+    if (repetition === 0) interval = 1;
+    else if (repetition === 1) interval = 6;
+    else interval = Math.min(3650, Math.max(1, Math.round(beforeInterval * easeFactor)));
+    repetition += 1;
     card.nextReviewDate = now + interval * DAY;
   }
 
@@ -304,18 +601,37 @@ function applyRating(card, rating) {
   card.easeFactor = Math.round(easeFactor * 100) / 100;
   card.lastReviewedAt = now;
   card.updatedAt = now;
-  return interval;
+  card.lastRating = rating;
+  if (!card.firstReviewedAt) card.firstReviewedAt = now;
+  return { interval, requeue };
 }
 
 /* ===== Тренировка ===== */
-function startStudy() {
+function updateStudyModeUI() {
+  const bar = $('#studyModeBar');
+  const label = $('#studyModeLabel');
+  if (bar) bar.hidden = studyMode !== 'difficult';
+  if (label) label.textContent = `сложные слова · ${difficultTotal()}`;
+}
+
+function startStudy(mode = 'due') {
+  studyMode = mode === 'difficult' ? 'difficult' : 'due';
   const end = endOfToday();
-  queue = cards
-    .filter(card => card.nextReviewDate <= end)
-    .sort((a, b) => a.nextReviewDate - b.nextReviewDate || a.createdAt - b.createdAt);
+  if (studyMode === 'difficult') {
+    queue = cards
+      .filter(isDifficult)
+      .sort((a, b) => (a.easeFactor || 2.5) - (b.easeFactor || 2.5)
+        || (b.lapses || 0) - (a.lapses || 0)
+        || a.nextReviewDate - b.nextReviewDate);
+  } else {
+    queue = cards
+      .filter(card => card.nextReviewDate <= end)
+      .sort((a, b) => a.nextReviewDate - b.nextReviewDate || a.createdAt - b.createdAt);
+  }
   current = null;
   isFlipped = false;
   sessionRated = 0;
+  updateStudyModeUI();
   nextCard();
 }
 
@@ -350,11 +666,15 @@ function nextCard() {
     counter.textContent = '';
     const title = empty.querySelector('h2');
     const text = empty.querySelector('p');
-    if (title) title.textContent = cards.length ? 'На сегодня всё' : 'Пока пусто';
+    if (title) {
+      if (!cards.length) title.textContent = 'Пока пусто';
+      else if (studyMode === 'difficult') title.textContent = 'Сложных слов нет';
+      else title.textContent = 'На сегодня всё';
+    }
     if (text) {
-      text.textContent = cards.length
-        ? 'Повторений больше нет. Добавьте новые слова или возвращайтесь позже.'
-        : 'Добавьте первое английское слово — и начнём тренировку.';
+      if (!cards.length) text.textContent = 'Добавьте первое английское слово — и начнём тренировку.';
+      else if (studyMode === 'difficult') text.textContent = 'Отличная работа! Слова с низким ease factor или частыми ошибками появятся здесь.';
+      else text.textContent = 'Повторений больше нет. Добавьте новые слова или возвращайтесь позже.';
     }
     return;
   }
@@ -399,15 +719,20 @@ function rateCard(rating) {
     return;
   }
 
-  const interval = applyRating(card, rating);
+  const wasNew = !card.lastReviewedAt;
+  const result = applyRating(card, rating);
   saveCards();
+  recordActivity(rating, wasNew);
   sessionRated += 1;
 
-  if (rating === 'again') {
-    queue.push(card);
-    toast('Снова · повторим ещё раз сегодня', 'warn', 2200);
+  if (result.requeue) {
+    const insertAt = Math.min(3, queue.length);
+    queue.splice(insertAt, 0, card);
+    toast(insertAt > 0
+      ? 'Снова · вернём слово через несколько карточек'
+      : 'Снова · повторим ещё раз', 'warn', 2200);
   } else {
-    toast(`${RATING_LABELS[rating]} · следующее повторение через ${intervalLabel(interval)}`, 'success', 2200);
+    toast(`${RATING_LABELS[rating]} · следующее повторение через ${intervalLabel(result.interval)}`, 'success', 2200);
   }
 
   current = card;
@@ -431,6 +756,7 @@ function matchesFilter(card) {
   if (activeFilter === 'due') return isDueToday(card);
   if (activeFilter === 'learned') return isLearned(card);
   if (activeFilter === 'new') return !card.lastReviewedAt;
+  if (activeFilter === 'difficult') return isDifficult(card);
   return true;
 }
 
@@ -472,7 +798,14 @@ function createWordRow(card) {
   const schedule = document.createElement('span');
   schedule.className = 'word-schedule';
   schedule.textContent = scheduleText(card);
-  meta.append(chip, schedule);
+  meta.append(chip);
+  if (isDifficult(card)) {
+    const difficultChip = document.createElement('span');
+    difficultChip.className = 'chip difficult';
+    difficultChip.textContent = 'Сложное';
+    meta.appendChild(difficultChip);
+  }
+  meta.append(schedule);
 
   textWrap.append(title, translation, meta);
   main.appendChild(textWrap);
@@ -580,10 +913,11 @@ function updateAll() {
   renderSettings();
   updateBackupBanner();
   applyTheme();
+  renderStreak();
 }
 
 /* ===== Вкладки ===== */
-function showTab(name) {
+function showTab(name, options = {}) {
   const known = ['study', 'cards', 'settings'];
   if (!known.includes(name)) name = 'study';
 
@@ -598,9 +932,12 @@ function showTab(name) {
     section.hidden = section.id !== `view-${name}`;
   });
 
-  if (name === 'study') startStudy();
+  if (name === 'study') startStudy(options.mode || 'due');
   if (name === 'cards') renderList();
-  if (name === 'settings') renderSettings();
+  if (name === 'settings') {
+    renderSettings();
+    renderStreak();
+  }
   window.scrollTo({ top: 0, behavior: 'auto' });
 }
 
@@ -689,13 +1026,16 @@ function saveWordFromForm() {
       nextReviewDate: 0,
       createdAt: now,
       updatedAt: now,
-      lastReviewedAt: 0
+      lastReviewedAt: 0,
+      firstReviewedAt: 0,
+      lapses: 0,
+      lastRating: ''
     };
     cards.push(card);
     saveCards();
     toast(`Добавлено: ${front}`, 'success');
     if (!$('#view-study').hidden) {
-      if (!current) startStudy();
+      if (!current) startStudy(studyMode);
       else queue.push(card);
     }
   }
@@ -768,11 +1108,12 @@ async function exportBackup() {
   const filename = `vocab-backup-${localDateStamp()}.json`;
   const payload = {
     app: 'cards',
-    schema: 2,
-    version: 2,
+    schema: 3,
+    version: 3,
     exportedAt: new Date().toISOString(),
     count: cards.length,
-    cards
+    cards,
+    activity: activityList()
   };
   const blob = new Blob([JSON.stringify(payload, null, 2)], { type: 'application/json' });
 
@@ -851,7 +1192,10 @@ function mergeCardLists(base, incoming) {
       ...winner,
       id: target.id,
       transcription: winner.transcription || loser.transcription,
-      example: winner.example || loser.example
+      example: winner.example || loser.example,
+      firstReviewedAt: winner.firstReviewedAt || loser.firstReviewedAt,
+      lastRating: winner.lastRating || loser.lastRating,
+      lapses: Math.max(asNumber(target.lapses), asNumber(winner.lapses))
     };
     Object.assign(target, merged);
     byId.set(String(target.id), target);
@@ -879,9 +1223,17 @@ async function handleImportFile(file) {
 
     const imported = normalizeCards(rawCards);
     if (!imported.length) throw new Error('empty');
+    const rawActivity = Array.isArray(parsed.activity) ? parsed.activity : [];
+    const importedActivity = normalizeActivityList(rawActivity);
 
-    pendingImport = { cards: imported, total: rawCards.length, fileName: file.name };
-    $('#importSummary').textContent = `Файл «${file.name}»: распознано ${cardCount(imported.length)} из ${rawCards.length}.`;
+    pendingImport = {
+      cards: imported,
+      total: rawCards.length,
+      fileName: file.name,
+      activity: importedActivity
+    };
+    const activityNote = importedActivity.length ? `, дней активности: ${importedActivity.length}` : '';
+    $('#importSummary').textContent = `Файл «${file.name}»: распознано ${cardCount(imported.length)} из ${rawCards.length}${activityNote}.`;
     $('#importWarning').textContent = cards.length
       ? `В текущей базе ${cardCount(cards.length)}. При объединении совпадения обновятся по более свежему прогрессу.`
       : 'Текущая база пуста.';
@@ -902,13 +1254,19 @@ function mergeImport() {
   const result = mergeCardLists(cards, data.cards);
   cards = result.cards;
   saveCards();
+  if (data.activity.length) {
+    mergeActivityRecords(data.activity);
+    persistActivityRecords(activityList(), { replace: true });
+  }
   afterBulkChange();
-  toast(`Импорт: добавлено ${result.added}, обновлено ${result.updated}`, 'success', 4000);
+  const activityNote = data.activity.length ? `, дней активности: ${data.activity.length}` : '';
+  toast(`Импорт: добавлено ${result.added}, обновлено ${result.updated}${activityNote}`, 'success', 4000);
 }
 
 function replaceImport() {
   if (!pendingImport) return;
   const data = pendingImport;
+  pendingImport = null;
   $('#importDialog').close();
   openConfirm(
     'Перезаписать базу?',
@@ -916,7 +1274,10 @@ function replaceImport() {
     'Перезаписать',
     () => {
       cards = data.cards.map(card => ({ ...card }));
-      pendingImport = null;
+      if (data.activity.length) {
+        replaceActivityRecords(data.activity);
+        persistActivityRecords(activityList(), { replace: true });
+      }
       saveCards();
       afterBulkChange();
       toast(`База заменена: ${cardCount(cards.length)}`, 'success', 3500);
@@ -930,7 +1291,7 @@ function afterBulkChange() {
   queue = [];
   sessionRated = 0;
   updateAll();
-  if (!$('#view-study').hidden) startStudy();
+  if (!$('#view-study').hidden) startStudy(studyMode);
 }
 
 /* ===== Обработчики событий ===== */
@@ -976,6 +1337,8 @@ function bindEvents() {
   });
 
   $('#card')?.addEventListener('click', flipCard);
+  $('#difficultStudyBtn')?.addEventListener('click', () => showTab('study', { mode: 'difficult' }));
+  $('#studyModeReset')?.addEventListener('click', () => startStudy('due'));
 
   document.addEventListener('keydown', event => {
     if (event.defaultPrevented) return;
@@ -1065,14 +1428,15 @@ function bindEvents() {
     updateStats();
     renderSettings();
     updateBackupBanner();
-    if (!$('#view-study').hidden && !current && $$('dialog[open]').length === 0) startStudy();
+    renderStreak();
+    if (!$('#view-study').hidden && !current && $$('dialog[open]').length === 0) startStudy(studyMode);
   });
 }
 
 /* ===== PWA ===== */
 function registerServiceWorker() {
   if (!('serviceWorker' in navigator)) return;
-  window.addEventListener('load', () => {
+  const register = () => {
     navigator.serviceWorker.register('./sw.js').then(registration => {
       registration.update().catch(() => {});
       registration.addEventListener('updatefound', () => {
@@ -1087,17 +1451,21 @@ function registerServiceWorker() {
     }).catch(error => {
       console.warn('Не удалось зарегистрировать service worker:', error);
     });
-  });
+  };
+  if (document.readyState === 'complete') register();
+  else window.addEventListener('load', register, { once: true });
 }
 
 /* ===== Запуск ===== */
-function init() {
+async function init() {
   loadData();
+  await loadActivity();
   bindEvents();
   applyTheme();
   updateStats();
   renderSettings();
   updateBackupBanner();
+  renderStreak();
   registerServiceWorker();
 
   const params = new URLSearchParams(window.location.search);

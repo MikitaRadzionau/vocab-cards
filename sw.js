@@ -1,5 +1,5 @@
 // Офлайн-кэш. При изменении файлов увеличьте версию, чтобы обновился кэш.
-const CACHE = 'cards-v8';
+const CACHE = 'cards-v9';
 const ASSETS = [
   './',
   './index.html',
