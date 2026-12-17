@@ -14,6 +14,9 @@ const ACTIVITY_STORE = 'activity';
 const ACTIVITY_DB_VERSION = 1;
 const HARD_INTERVAL_CAP = 7;
 const DIFFICULT_EF = 2.1;
+const LEARNED_MIN_INTERVAL = 7;
+const LEARNED_MIN_REPETITION = 2;
+const MONTHS_NOM = ['Январь', 'Февраль', 'Март', 'Апрель', 'Май', 'Июнь', 'Июль', 'Август', 'Сентябрь', 'Октябрь', 'Ноябрь', 'Декабрь'];
 
 const $ = (sel, root = document) => root.querySelector(sel);
 const $$ = (sel, root = document) => Array.from(root.querySelectorAll(sel));
@@ -35,6 +38,11 @@ let activityDb = null;
 let activityDbPromise = null;
 let activityWriteErrorShown = false;
 let studyMode = 'due';
+const todayDate = new Date();
+let calendarYear = todayDate.getFullYear();
+let calendarMonth = todayDate.getMonth();
+let selectedDate = localDateStamp(todayDate);
+let statsPeriod = 'day';
 
 /* ===== Утилиты ===== */
 function storageGet(key) {
@@ -103,7 +111,28 @@ function endOfToday() {
   return date.getTime();
 }
 function isDueToday(card) { return card.nextReviewDate <= endOfToday(); }
-function isLearned(card) { return card.repetition >= 3 && card.interval >= 21; }
+function isLearned(card) {
+  return (card.repetition || 0) >= LEARNED_MIN_REPETITION
+    && (card.interval || 0) >= LEARNED_MIN_INTERVAL;
+}
+function monthKey(year, month, day) {
+  return `${year}-${String(month + 1).padStart(2, '0')}-${String(day).padStart(2, '0')}`;
+}
+function daysInMonth(year, month) {
+  return new Date(year, month + 1, 0).getDate();
+}
+function capitalize(text) {
+  const value = String(text || '');
+  return value ? value.charAt(0).toUpperCase() + value.slice(1) : value;
+}
+function formatLongDateKey(key) {
+  return dateKeyToLocalDate(key).toLocaleDateString('ru-RU', {
+    weekday: 'long',
+    day: 'numeric',
+    month: 'long',
+    year: 'numeric'
+  });
+}
 function uid() {
   try {
     if (typeof crypto !== 'undefined' && typeof crypto.randomUUID === 'function') return crypto.randomUUID();
@@ -144,8 +173,9 @@ function normalizeCard(raw) {
   const firstReviewedAt = asNumber(raw.firstReviewedAt) || lastReviewedAt || 0;
   const lapses = Math.max(0, Math.round(asNumber(raw.lapses)));
   const lastRating = RATING_LABELS[raw.lastRating] ? raw.lastRating : '';
+  const updatedAt = asNumber(raw.updatedAt) || createdAt;
 
-  return {
+  const card = {
     id: raw.id !== undefined && raw.id !== null && String(raw.id) !== '' ? String(raw.id) : uid(),
     front,
     back,
@@ -156,12 +186,18 @@ function normalizeCard(raw) {
     easeFactor,
     nextReviewDate: asNumber(raw.nextReviewDate) || asNumber(raw.due),
     createdAt,
-    updatedAt: asNumber(raw.updatedAt) || createdAt,
+    updatedAt,
     lastReviewedAt,
     firstReviewedAt,
     lapses,
-    lastRating
+    lastRating,
+    learnedAt: 0
   };
+
+  if (isLearned(card)) {
+    card.learnedAt = asNumber(raw.learnedAt) || lastReviewedAt || updatedAt || createdAt;
+  }
+  return card;
 }
 
 function normalizeCards(list) {
@@ -179,6 +215,7 @@ function normalizeCards(list) {
       if (!winner.example) winner.example = loser.example;
       if (!winner.firstReviewedAt) winner.firstReviewedAt = loser.firstReviewedAt;
       if (!winner.lastRating) winner.lastRating = loser.lastRating;
+      if (isLearned(winner)) winner.learnedAt = winner.learnedAt || loser.learnedAt || 0;
       winner.lapses = Math.max(asNumber(winner.lapses), asNumber(loser.lapses));
       out[index] = winner;
     } else {
@@ -342,30 +379,70 @@ function normalizeActivityRecord(raw) {
     good,
     easy,
     newCards: clamp(Math.round(asNumber(raw.newCards)), 0, total),
+    learnedCount: clamp(Math.round(asNumber(raw.learnedCount)), 0, total),
     updatedAt: asNumber(raw.updatedAt) || Date.now()
   };
+}
+function hasLearnedCount(raw) {
+  return !!raw && typeof raw === 'object' && Object.prototype.hasOwnProperty.call(raw, 'learnedCount');
+}
+function betterActivityRecord(a, b) {
+  if (!b) return a;
+  if ((a.total || 0) !== (b.total || 0)) return (a.total || 0) > (b.total || 0) ? a : b;
+  return (a.learnedCount || 0) >= (b.learnedCount || 0) ? a : b;
 }
 function normalizeActivityList(list) {
   const byDate = new Map();
   for (const raw of Array.isArray(list) ? list : []) {
     const record = normalizeActivityRecord(raw);
     if (!record) continue;
-    const existing = byDate.get(record.date);
-    if (!existing || record.total > existing.total) byDate.set(record.date, record);
+    byDate.set(record.date, betterActivityRecord(record, byDate.get(record.date)));
   }
   return [...byDate.values()].sort((a, b) => a.date.localeCompare(b.date));
 }
 function activityList() {
   return [...activity.values()].sort((a, b) => a.date.localeCompare(b.date));
 }
+function learnedByDate() {
+  const counts = new Map();
+  for (const card of cards) {
+    if (!isLearned(card)) continue;
+    const stamp = card.learnedAt || card.lastReviewedAt || card.updatedAt;
+    if (!stamp) continue;
+    const key = localDateStamp(new Date(stamp));
+    counts.set(key, (counts.get(key) || 0) + 1);
+  }
+  return counts;
+}
+/* Миграция старых записей без learnedCount: досчитываем выученные слова по карточкам. */
+function backfillLearnedCounts(missingDates) {
+  if (!missingDates || !missingDates.size) return false;
+  const counts = learnedByDate();
+  let changed = false;
+  for (const date of missingDates) {
+    const record = activity.get(date);
+    if (!record) continue;
+    record.learnedCount = clamp(counts.get(date) || 0, 0, record.total || 0);
+    changed = true;
+  }
+  return changed;
+}
 async function loadActivity() {
   try {
     const db = await openActivityDb();
     const tx = db.transaction(ACTIVITY_STORE, 'readonly');
     const done = idbTransactionDone(tx);
-    const records = await idbRequest(tx.objectStore(ACTIVITY_STORE).getAll());
+    const rawRecords = await idbRequest(tx.objectStore(ACTIVITY_STORE).getAll());
     await done;
-    activity = new Map(normalizeActivityList(records).map(record => [record.date, record]));
+    const missingDates = new Set(
+      rawRecords
+        .filter(raw => raw && typeof raw === 'object' && !hasLearnedCount(raw) && isValidDateKey(raw.date))
+        .map(raw => String(raw.date))
+    );
+    activity = new Map(normalizeActivityList(rawRecords).map(record => [record.date, record]));
+    if (backfillLearnedCounts(missingDates)) {
+      await persistActivityRecords(activityList(), { replace: true });
+    }
   } catch (error) {
     console.warn('Не удалось загрузить историю активности:', error);
     activity = new Map();
@@ -401,7 +478,7 @@ async function persistActivityRecords(records, options = {}) {
     handleActivityWriteError(error);
   }
 }
-function recordActivity(rating, isNew) {
+function recordActivity(rating, isNew, learnedNow = false) {
   const date = localDateStamp();
   const record = activity.get(date) || {
     date,
@@ -411,26 +488,31 @@ function recordActivity(rating, isNew) {
     good: 0,
     easy: 0,
     newCards: 0,
+    learnedCount: 0,
     updatedAt: 0
   };
   record[rating] = (record[rating] || 0) + 1;
   record.total += 1;
   if (isNew) record.newCards += 1;
+  if (learnedNow) record.learnedCount = (record.learnedCount || 0) + 1;
   record.updatedAt = Date.now();
   activity.set(date, record);
   persistActivity(record);
   renderStreak();
 }
-function mergeActivityRecords(incoming) {
+function mergeActivityRecords(incoming, missingDates) {
   let changed = false;
+  const backfillDates = new Set();
   for (const record of incoming) {
     const current = activity.get(record.date);
-    if (!current || record.total > current.total) {
+    const winner = betterActivityRecord(record, current);
+    if (winner === record && winner !== current) {
       activity.set(record.date, record);
       changed = true;
+      if (missingDates && missingDates.has(record.date)) backfillDates.add(record.date);
     }
   }
-  return changed;
+  return { changed, backfillDates };
 }
 function replaceActivityRecords(incoming) {
   activity = new Map(incoming.map(record => [record.date, record]));
@@ -490,36 +572,220 @@ function renderStreak() {
     else hint.textContent = 'Одно повторение сегодня — и серия начнётся.';
   }
 
-  renderHeatmap(stats);
+  renderCalendar();
 }
-function renderHeatmap(stats) {
-  const host = $('#heatmap');
-  if (!host) return;
-  const todayKey = localDateStamp();
-  const today = dateKeyToLocalDate(todayKey);
-  const mondayOffset = (today.getDay() + 6) % 7;
-  const end = new Date(today);
-  end.setDate(end.getDate() + (6 - mondayOffset));
-  const start = new Date(end);
-  start.setDate(start.getDate() - 83);
 
-  const cells = [];
-  for (let cursor = new Date(start); cursor <= end; cursor.setDate(cursor.getDate() + 1)) {
-    const key = localDateStamp(cursor);
+/* ===== Календарь активности ===== */
+function activityLevel(total) {
+  return total <= 0 ? 0 : total < 5 ? 1 : total < 10 ? 2 : total < 20 ? 3 : 4;
+}
+function activityLabel(record) {
+  if (!record || !record.total) return 'нет активности';
+  const parts = [`${record.total} ${plural(record.total, 'повторение', 'повторения', 'повторений')}`];
+  if (record.learnedCount) parts.push(`выучено ${record.learnedCount}`);
+  return parts.join(', ');
+}
+function currentMonthIndex() {
+  const now = new Date();
+  return now.getFullYear() * 12 + now.getMonth();
+}
+function lastActiveDayOfMonth(year, month) {
+  for (let day = daysInMonth(year, month); day >= 1; day -= 1) {
+    const key = monthKey(year, month, day);
     const record = activity.get(key);
-    const total = record ? record.total : 0;
-    const level = total === 0 ? 0 : total < 5 ? 1 : total < 10 ? 2 : total < 20 ? 3 : 4;
-    const cell = document.createElement('span');
-    cell.className = `heatmap-day level-${level}${key > todayKey ? ' future' : ''}`;
-    const label = total
-      ? `${formatDate(cursor.getTime())}: ${total} ${plural(total, 'повторение', 'повторения', 'повторений')}`
-      : `${formatDate(cursor.getTime())}: нет активности`;
-    cell.title = label;
-    cells.push(cell);
+    if (record && record.total > 0) return key;
   }
-  host.replaceChildren(...cells);
-  const activeLabel = `${stats.activeDays} ${plural(stats.activeDays, 'активный день', 'активных дня', 'активных дней')}`;
-  host.setAttribute('aria-label', `Активность за последние 12 недель: ${activeLabel}`);
+  return '';
+}
+function chooseDefaultDay() {
+  const now = new Date();
+  if (calendarYear === now.getFullYear() && calendarMonth === now.getMonth()) {
+    selectedDate = localDateStamp(now);
+    return;
+  }
+  selectedDate = lastActiveDayOfMonth(calendarYear, calendarMonth) || monthKey(calendarYear, calendarMonth, 1);
+}
+function syncCalendarState() {
+  const now = new Date();
+  const todayKey = localDateStamp(now);
+  const viewIndex = calendarYear * 12 + calendarMonth;
+  if (viewIndex > currentMonthIndex()) {
+    calendarYear = now.getFullYear();
+    calendarMonth = now.getMonth();
+    selectedDate = todayKey;
+    return;
+  }
+  const selected = dateKeyToLocalDate(selectedDate);
+  if (selected.getFullYear() * 12 + selected.getMonth() !== viewIndex) {
+    chooseDefaultDay();
+    return;
+  }
+  if (selectedDate > todayKey) selectedDate = todayKey;
+}
+function shiftMonth(delta) {
+  const targetIndex = calendarYear * 12 + calendarMonth + delta;
+  if (targetIndex > currentMonthIndex()) return;
+  calendarYear = Math.floor(targetIndex / 12);
+  calendarMonth = ((targetIndex % 12) + 12) % 12;
+  chooseDefaultDay();
+  renderCalendar();
+}
+function renderCalendar() {
+  syncCalendarState();
+  const todayKey = localDateStamp();
+  const atCurrentMonth = calendarYear * 12 + calendarMonth >= currentMonthIndex();
+
+  const title = $('#calTitle');
+  const nextBtn = $('#calNext');
+  if (title) title.textContent = `${MONTHS_NOM[calendarMonth]} ${calendarYear}`;
+  if (nextBtn) {
+    nextBtn.disabled = atCurrentMonth;
+    nextBtn.setAttribute('aria-disabled', String(atCurrentMonth));
+  }
+
+  const grid = $('#calGrid');
+  if (grid) {
+    const first = new Date(calendarYear, calendarMonth, 1, 12);
+    const offset = (first.getDay() + 6) % 7;
+    const totalDays = daysInMonth(calendarYear, calendarMonth);
+    const cells = [];
+
+    for (let i = 0; i < offset; i += 1) {
+      const blank = document.createElement('span');
+      blank.className = 'cal-day blank';
+      blank.setAttribute('aria-hidden', 'true');
+      cells.push(blank);
+    }
+
+    for (let day = 1; day <= totalDays; day += 1) {
+      const key = monthKey(calendarYear, calendarMonth, day);
+      const record = activity.get(key);
+      const total = record ? record.total : 0;
+      const future = key > todayKey;
+      const selected = key === selectedDate;
+
+      const cell = document.createElement('button');
+      cell.type = 'button';
+      cell.className = `cal-day level-${activityLevel(total)}`;
+      cell.dataset.date = key;
+      cell.textContent = String(day);
+      cell.setAttribute('aria-pressed', String(selected));
+      if (future) {
+        cell.disabled = true;
+        cell.classList.add('future');
+        cell.setAttribute('aria-label', `${capitalize(formatLongDateKey(key))}, будущий день`);
+      } else {
+        const label = `${capitalize(formatLongDateKey(key))}: ${activityLabel(record)}`;
+        cell.title = label;
+        cell.setAttribute('aria-label', label);
+      }
+      if (key === todayKey) cell.classList.add('today');
+      if (selected) cell.classList.add('selected');
+      cells.push(cell);
+    }
+
+    const tail = (7 - ((offset + totalDays) % 7)) % 7;
+    for (let i = 0; i < tail; i += 1) {
+      const blank = document.createElement('span');
+      blank.className = 'cal-day blank';
+      blank.setAttribute('aria-hidden', 'true');
+      cells.push(blank);
+    }
+    grid.replaceChildren(...cells);
+  }
+
+  renderPeriodStats();
+}
+function periodKeys() {
+  if (statsPeriod === 'week') {
+    const date = dateKeyToLocalDate(selectedDate);
+    const mondayOffset = (date.getDay() + 6) % 7;
+    const mondayKey = shiftDateKey(selectedDate, -mondayOffset);
+    return Array.from({ length: 7 }, (_, index) => shiftDateKey(mondayKey, index));
+  }
+  if (statsPeriod === 'month') {
+    const totalDays = daysInMonth(calendarYear, calendarMonth);
+    return Array.from({ length: totalDays }, (_, index) => monthKey(calendarYear, calendarMonth, index + 1));
+  }
+  return [selectedDate];
+}
+function sumActivity(keys) {
+  const sums = { learned: 0, total: 0, again: 0, hard: 0, good: 0, easy: 0, newCards: 0, activeDays: 0 };
+  for (const key of keys) {
+    const record = activity.get(key);
+    if (!record) continue;
+    sums.learned += record.learnedCount || 0;
+    sums.total += record.total || 0;
+    sums.again += record.again || 0;
+    sums.hard += record.hard || 0;
+    sums.good += record.good || 0;
+    sums.easy += record.easy || 0;
+    sums.newCards += record.newCards || 0;
+    if ((record.total || 0) > 0) sums.activeDays += 1;
+  }
+  return sums;
+}
+function renderPeriodStats() {
+  const host = $('#periodStats');
+  if (!host) return;
+
+  $$('#statsPeriod [data-period]').forEach(button => {
+    const active = button.dataset.period === statsPeriod;
+    button.classList.toggle('active', active);
+    button.setAttribute('aria-pressed', String(active));
+  });
+
+  const keys = periodKeys();
+  const sums = sumActivity(keys);
+  let title = '';
+  let detail = '';
+
+  if (statsPeriod === 'week') {
+    const start = formatDate(dateKeyToLocalDate(keys[0]).getTime());
+    const end = formatDate(dateKeyToLocalDate(keys[6]).getTime());
+    title = `Неделя: ${start} – ${end}`;
+    detail = `Активных дней: ${sums.activeDays} из 7`;
+  } else if (statsPeriod === 'month') {
+    title = `${MONTHS_NOM[calendarMonth]} ${calendarYear}`;
+    detail = `Активных дней: ${sums.activeDays} из ${keys.length}`;
+  } else {
+    title = capitalize(formatLongDateKey(selectedDate));
+    detail = `Новых слов: ${sums.newCards}`;
+  }
+  const breakdown = `Снова ${sums.again} · Трудно ${sums.hard} · Хорошо ${sums.good} · Легко ${sums.easy}`;
+
+  const head = document.createElement('div');
+  head.className = 'period-head';
+  const titleEl = document.createElement('strong');
+  titleEl.textContent = title;
+  head.appendChild(titleEl);
+
+  const grid = document.createElement('div');
+  grid.className = 'period-grid';
+
+  const learnedCell = document.createElement('div');
+  const learnedLabel = document.createElement('span');
+  learnedLabel.textContent = 'Выучено слов';
+  const learnedValue = document.createElement('strong');
+  learnedValue.id = 'periodLearned';
+  learnedValue.textContent = String(sums.learned);
+  learnedCell.append(learnedLabel, learnedValue);
+
+  const totalCell = document.createElement('div');
+  const totalLabel = document.createElement('span');
+  totalLabel.textContent = 'Всего повторений';
+  const totalValue = document.createElement('strong');
+  totalValue.id = 'periodTotal';
+  totalValue.textContent = String(sums.total);
+  totalCell.append(totalLabel, totalValue);
+
+  grid.append(learnedCell, totalCell);
+
+  const detailEl = document.createElement('p');
+  detailEl.className = 'period-detail muted small-text';
+  detailEl.textContent = `${detail} · ${breakdown}`;
+
+  host.replaceChildren(head, grid, detailEl);
 }
 
 /* ===== Напоминание о резервной копии ===== */
@@ -704,11 +970,11 @@ function nextCard() {
 }
 
 function flipCard() {
-  if (!current || isFlipped) return;
-  isFlipped = true;
-  $('#card').classList.add('flipped');
-  $('#card').setAttribute('aria-label', cardAriaLabel(current, true));
-  $('#answers').hidden = false;
+  if (!current) return;
+  isFlipped = !isFlipped;
+  $('#card').classList.toggle('flipped', isFlipped);
+  $('#card').setAttribute('aria-label', cardAriaLabel(current, isFlipped));
+  $('#answers').hidden = !isFlipped;
 }
 
 function rateCard(rating) {
@@ -720,9 +986,21 @@ function rateCard(rating) {
   }
 
   const wasNew = !card.lastReviewedAt;
+  const wasLearned = isLearned(card);
   const result = applyRating(card, rating);
+  const nowLearned = isLearned(card);
+  const becameLearned = nowLearned && !wasLearned;
+
+  if (becameLearned) {
+    card.learnedAt = card.updatedAt || Date.now();
+  } else if (!nowLearned) {
+    card.learnedAt = 0;
+  } else if (!card.learnedAt) {
+    card.learnedAt = card.lastReviewedAt || card.updatedAt || Date.now();
+  }
+
   saveCards();
-  recordActivity(rating, wasNew);
+  recordActivity(rating, wasNew, becameLearned);
   sessionRated += 1;
 
   if (result.requeue) {
@@ -732,7 +1010,8 @@ function rateCard(rating) {
       ? 'Снова · вернём слово через несколько карточек'
       : 'Снова · повторим ещё раз', 'warn', 2200);
   } else {
-    toast(`${RATING_LABELS[rating]} · следующее повторение через ${intervalLabel(result.interval)}`, 'success', 2200);
+    const prefix = becameLearned ? 'Выучено! ' : `${RATING_LABELS[rating]} · `;
+    toast(`${prefix}следующее повторение через ${intervalLabel(result.interval)}`, 'success', 2200);
   }
 
   current = card;
@@ -1029,7 +1308,8 @@ function saveWordFromForm() {
       lastReviewedAt: 0,
       firstReviewedAt: 0,
       lapses: 0,
-      lastRating: ''
+      lastRating: '',
+      learnedAt: 0
     };
     cards.push(card);
     saveCards();
@@ -1108,10 +1388,14 @@ async function exportBackup() {
   const filename = `vocab-backup-${localDateStamp()}.json`;
   const payload = {
     app: 'cards',
-    schema: 3,
-    version: 3,
+    schema: 4,
+    version: 4,
     exportedAt: new Date().toISOString(),
     count: cards.length,
+    learnedCriterion: {
+      minIntervalDays: LEARNED_MIN_INTERVAL,
+      minRepetition: LEARNED_MIN_REPETITION
+    },
     cards,
     activity: activityList()
   };
@@ -1195,7 +1479,8 @@ function mergeCardLists(base, incoming) {
       example: winner.example || loser.example,
       firstReviewedAt: winner.firstReviewedAt || loser.firstReviewedAt,
       lastRating: winner.lastRating || loser.lastRating,
-      lapses: Math.max(asNumber(target.lapses), asNumber(winner.lapses))
+      lapses: Math.max(asNumber(target.lapses), asNumber(winner.lapses)),
+      learnedAt: isLearned(winner) ? (winner.learnedAt || loser.learnedAt || 0) : 0
     };
     Object.assign(target, merged);
     byId.set(String(target.id), target);
@@ -1225,12 +1510,17 @@ async function handleImportFile(file) {
     if (!imported.length) throw new Error('empty');
     const rawActivity = Array.isArray(parsed.activity) ? parsed.activity : [];
     const importedActivity = normalizeActivityList(rawActivity);
+    const missingLearnedDates = rawActivity
+      .filter(item => item && typeof item === 'object' && !hasLearnedCount(item))
+      .map(item => String(item.date || ''))
+      .filter(isValidDateKey);
 
     pendingImport = {
       cards: imported,
       total: rawCards.length,
       fileName: file.name,
-      activity: importedActivity
+      activity: importedActivity,
+      missingLearnedDates
     };
     const activityNote = importedActivity.length ? `, дней активности: ${importedActivity.length}` : '';
     $('#importSummary').textContent = `Файл «${file.name}»: распознано ${cardCount(imported.length)} из ${rawCards.length}${activityNote}.`;
@@ -1255,7 +1545,8 @@ function mergeImport() {
   cards = result.cards;
   saveCards();
   if (data.activity.length) {
-    mergeActivityRecords(data.activity);
+    const merged = mergeActivityRecords(data.activity, new Set(data.missingLearnedDates || []));
+    backfillLearnedCounts(merged.backfillDates);
     persistActivityRecords(activityList(), { replace: true });
   }
   afterBulkChange();
@@ -1276,6 +1567,7 @@ function replaceImport() {
       cards = data.cards.map(card => ({ ...card }));
       if (data.activity.length) {
         replaceActivityRecords(data.activity);
+        backfillLearnedCounts(new Set(data.missingLearnedDates || []));
         persistActivityRecords(activityList(), { replace: true });
       }
       saveCards();
@@ -1340,6 +1632,27 @@ function bindEvents() {
   $('#difficultStudyBtn')?.addEventListener('click', () => showTab('study', { mode: 'difficult' }));
   $('#studyModeReset')?.addEventListener('click', () => startStudy('due'));
 
+  $('#calPrev')?.addEventListener('click', () => shiftMonth(-1));
+  $('#calNext')?.addEventListener('click', () => shiftMonth(1));
+  $('#calGrid')?.addEventListener('click', event => {
+    const button = event.target && typeof event.target.closest === 'function'
+      ? event.target.closest('[data-date]')
+      : null;
+    if (!button || button.disabled) return;
+    const key = button.dataset.date;
+    if (!isValidDateKey(key) || key > localDateStamp()) return;
+    selectedDate = key;
+    renderCalendar();
+  });
+  $$('#statsPeriod [data-period]').forEach(button => {
+    button.addEventListener('click', () => {
+      const period = button.dataset.period;
+      if (!['day', 'week', 'month'].includes(period)) return;
+      statsPeriod = period;
+      renderPeriodStats();
+    });
+  });
+
   document.addEventListener('keydown', event => {
     if (event.defaultPrevented) return;
     if (event.target instanceof Element && event.target.closest('input, textarea, select, button, a, [contenteditable="true"]')) return;
@@ -1347,7 +1660,7 @@ function bindEvents() {
 
     if (event.code === 'Space' || event.key === 'Enter') {
       event.preventDefault();
-      if (!isFlipped) flipCard();
+      flipCard();
       return;
     }
 

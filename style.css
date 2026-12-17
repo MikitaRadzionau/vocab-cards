@@ -32,6 +32,9 @@
   --heat-2:#8fceb0;
   --heat-3:#4eae7e;
   --heat-4:#1f8a5b;
+  --heat-ink-2:#0c2a1a;
+  --heat-ink-3:#0c2a1a;
+  --heat-ink-4:#ffffff;
   --shadow:0 8px 30px rgba(20,32,46,.08);
   --r:16px;
   --safe-bottom:env(safe-area-inset-bottom,0px);
@@ -72,6 +75,9 @@
   --heat-2:#256b4a;
   --heat-3:#2f8a5e;
   --heat-4:#45b37c;
+  --heat-ink-2:#eaf5ee;
+  --heat-ink-3:#ffffff;
+  --heat-ink-4:#062014;
   --shadow:0 8px 30px rgba(0,0,0,.3);
   color-scheme:dark;
 }
@@ -454,15 +460,74 @@ section h2:first-child{margin-top:8px}
 .streak-grid span{display:block;color:var(--muted);font-size:11px;line-height:1.25}
 .streak-grid strong{font-size:22px;line-height:1.25}
 .streak-grid small{display:block;color:var(--muted);font-size:10px;line-height:1.2}
-.heatmap-wrap{margin-top:12px;overflow-x:auto;padding-bottom:4px;scrollbar-width:thin}
-.heatmap{display:grid;grid-template-rows:repeat(7,12px);grid-auto-flow:column;grid-auto-columns:12px;gap:3px;width:max-content}
-.heatmap-day{width:12px;height:12px;border-radius:3px;background:var(--heat-0)}
-.heatmap-day.level-1{background:var(--heat-1)}
-.heatmap-day.level-2{background:var(--heat-2)}
-.heatmap-day.level-3{background:var(--heat-3)}
-.heatmap-day.level-4{background:var(--heat-4)}
-.heatmap-day.future{opacity:.35}
+.calendar{max-width:400px;margin:14px auto 0}
+.cal-head{display:flex;align-items:center;justify-content:space-between;gap:8px;margin-bottom:8px}
+.cal-title{flex:1;text-align:center;font-size:15px;line-height:1.3}
+.cal-nav{
+  display:inline-flex;
+  align-items:center;
+  justify-content:center;
+  flex:0 0 auto;
+  width:38px;
+  height:38px;
+  padding:0;
+  border:1px solid var(--line);
+  border-radius:10px;
+  background:var(--surface-2);
+  color:var(--ink);
+  font-size:20px;
+  line-height:1;
+}
+.cal-nav:active:not(:disabled){transform:scale(.96)}
+.cal-nav:disabled{opacity:.35;cursor:default}
+.cal-weekdays,.cal-grid{display:grid;grid-template-columns:repeat(7,1fr);gap:4px}
+.cal-weekdays{margin-bottom:4px;color:var(--muted);font-size:11px;font-weight:600;text-align:center}
+.cal-day{
+  position:relative;
+  display:flex;
+  align-items:center;
+  justify-content:center;
+  min-height:34px;
+  aspect-ratio:1/1;
+  padding:0;
+  border:2px solid transparent;
+  border-radius:10px;
+  background:var(--heat-0);
+  color:var(--ink);
+  font-size:13px;
+  font-weight:600;
+  line-height:1;
+}
+.cal-day.level-0{color:var(--muted)}
+.cal-day.level-1{background:var(--heat-1)}
+.cal-day.level-2{background:var(--heat-2);color:var(--heat-ink-2)}
+.cal-day.level-3{background:var(--heat-3);color:var(--heat-ink-3)}
+.cal-day.level-4{background:var(--heat-4);color:var(--heat-ink-4)}
+.cal-day.blank{background:transparent;pointer-events:none}
+.cal-day.future{opacity:.35;cursor:default}
+.cal-day.selected{border-color:var(--ink)}
+.cal-day.today::after{
+  content:'';
+  position:absolute;
+  left:50%;
+  bottom:3px;
+  width:4px;
+  height:4px;
+  border-radius:50%;
+  background:currentColor;
+  transform:translateX(-50%);
+}
 .heatmap-legend{display:flex;align-items:center;justify-content:flex-end;gap:4px;margin-top:8px;color:var(--muted);font-size:11px}
+.activity-stats{margin-top:14px;padding-top:12px;border-top:1px solid var(--line)}
+.activity-stats .segmented button{padding:8px 6px;font-size:12px}
+.period-stats{margin-top:10px}
+.period-head{display:flex;align-items:baseline;justify-content:space-between;gap:8px;margin-bottom:8px}
+.period-head strong{font-size:14px;line-height:1.35}
+.period-grid{display:grid;grid-template-columns:repeat(2,1fr);gap:8px;text-align:center}
+.period-grid > div{padding:8px;border-radius:12px;background:var(--surface-2)}
+.period-grid span{display:block;color:var(--muted);font-size:11px;line-height:1.25}
+.period-grid strong{display:block;margin-top:2px;font-size:22px;line-height:1.25}
+.period-detail{margin:8px 0 0;line-height:1.5;font-size:12px}
 .heat-key{display:inline-block;width:10px;height:10px;border-radius:2px;background:var(--heat-0)}
 .heat-key.level-1{background:var(--heat-1)}
 .heat-key.level-2{background:var(--heat-2)}
@@ -666,8 +731,8 @@ dialog.sheet form{margin:0}
   .word-actions button{width:42px}
   .banner{width:calc(100% - 24px)}
   main{padding-left:12px;padding-right:12px}
-  .heatmap{grid-template-rows:repeat(7,10px);grid-auto-columns:10px;gap:2px}
-  .heatmap-day{width:10px;height:10px}
+  .cal-weekdays,.cal-grid{gap:3px}
+  .cal-day{min-height:32px;border-radius:9px;font-size:12px}
 }
 @media (max-height:720px){
   .app-header{padding:10px 20px 2px}

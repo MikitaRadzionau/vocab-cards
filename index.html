@@ -149,17 +149,35 @@
         <div><span>Активных</span><strong id="streakDays">0</strong><small>дней</small></div>
       </div>
       <p id="streakHint" class="muted small-text"></p>
-      <div class="heatmap-wrap">
-        <div id="heatmap" class="heatmap" role="img" aria-label="Календарь активности"></div>
+
+      <div class="calendar">
+        <div class="cal-head">
+          <button type="button" id="calPrev" class="cal-nav" aria-label="Предыдущий месяц">‹</button>
+          <strong id="calTitle" class="cal-title" aria-live="polite">Календарь</strong>
+          <button type="button" id="calNext" class="cal-nav" aria-label="Следующий месяц">›</button>
+        </div>
+        <div class="cal-weekdays" aria-hidden="true">
+          <span>Пн</span><span>Вт</span><span>Ср</span><span>Чт</span><span>Пт</span><span>Сб</span><span>Вс</span>
+        </div>
+        <div id="calGrid" class="cal-grid" role="group" aria-label="Дни месяца"></div>
+        <div class="heatmap-legend" aria-hidden="true">
+          <span>Меньше</span>
+          <i class="heat-key level-0"></i>
+          <i class="heat-key level-1"></i>
+          <i class="heat-key level-2"></i>
+          <i class="heat-key level-3"></i>
+          <i class="heat-key level-4"></i>
+          <span>Больше</span>
+        </div>
       </div>
-      <div class="heatmap-legend" aria-hidden="true">
-        <span>Меньше</span>
-        <i class="heat-key level-0"></i>
-        <i class="heat-key level-1"></i>
-        <i class="heat-key level-2"></i>
-        <i class="heat-key level-3"></i>
-        <i class="heat-key level-4"></i>
-        <span>Больше</span>
+
+      <div class="activity-stats">
+        <div class="segmented" id="statsPeriod" role="group" aria-label="Период статистики">
+          <button type="button" data-period="day" class="active" aria-pressed="true">День</button>
+          <button type="button" data-period="week" aria-pressed="false">Неделя</button>
+          <button type="button" data-period="month" aria-pressed="false">Месяц</button>
+        </div>
+        <div id="periodStats" class="period-stats" aria-live="polite"></div>
       </div>
     </div>
 
@@ -186,7 +204,7 @@
       <button type="button" id="installBtn" class="btn secondary block" hidden>Установить на устройство</button>
       <p class="muted small-text">Работает офлайн. Данные хранятся только на этом устройстве — делайте резервные копии.</p>
       <p class="muted small-text">На iPhone установка: «Поделиться» → «На экран „Домой“».</p>
-      <p class="muted small-text">Версия 2.1 · интервальное повторение и серия</p>
+      <p class="muted small-text">Версия 2.2 · интервальное повторение и календарь активности</p>
     </div>
   </section>
 </main>
