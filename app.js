@@ -39,6 +39,7 @@ let activityDbPromise = null;
 let activityWriteErrorShown = false;
 let studyMode = 'due';
 const todayDate = new Date();
+let knownToday = localDateStamp(todayDate);
 let calendarYear = todayDate.getFullYear();
 let calendarMonth = todayDate.getMonth();
 let selectedDate = localDateStamp(todayDate);
@@ -622,6 +623,16 @@ function syncCalendarState() {
   }
   if (selectedDate > todayKey) selectedDate = todayKey;
 }
+function refreshDayState() {
+  const todayKey = localDateStamp();
+  if (todayKey === knownToday) return false;
+  const now = new Date();
+  knownToday = todayKey;
+  calendarYear = now.getFullYear();
+  calendarMonth = now.getMonth();
+  selectedDate = todayKey;
+  return true;
+}
 function shiftMonth(delta) {
   const targetIndex = calendarYear * 12 + calendarMonth + delta;
   if (targetIndex > currentMonthIndex()) return;
@@ -1199,6 +1210,7 @@ function updateAll() {
 function showTab(name, options = {}) {
   const known = ['study', 'cards', 'settings'];
   if (!known.includes(name)) name = 'study';
+  refreshDayState();
 
   $$('.tabbar [data-tab]').forEach(button => {
     const active = button.dataset.tab === name;
@@ -1738,11 +1750,12 @@ function bindEvents() {
 
   document.addEventListener('visibilitychange', () => {
     if (document.hidden) return;
+    const dayChanged = refreshDayState();
     updateStats();
     renderSettings();
     updateBackupBanner();
     renderStreak();
-    if (!$('#view-study').hidden && !current && $$('dialog[open]').length === 0) startStudy(studyMode);
+    if (!$('#view-study').hidden && (dayChanged || !current) && $$('dialog[open]').length === 0) startStudy(studyMode);
   });
 }
 
@@ -1750,17 +1763,9 @@ function bindEvents() {
 function registerServiceWorker() {
   if (!('serviceWorker' in navigator)) return;
   const register = () => {
-    navigator.serviceWorker.register('./sw.js').then(registration => {
+    const options = { updateViaCache: 'none' };
+    navigator.serviceWorker.register('./sw.js', options).then(registration => {
       registration.update().catch(() => {});
-      registration.addEventListener('updatefound', () => {
-        const worker = registration.installing;
-        if (!worker) return;
-        worker.addEventListener('statechange', () => {
-          if (worker.state === 'installed' && navigator.serviceWorker.controller) {
-            toast('Доступно обновление. Закройте и откройте приложение заново.', 'info', 6000);
-          }
-        });
-      });
     }).catch(error => {
       console.warn('Не удалось зарегистрировать service worker:', error);
     });

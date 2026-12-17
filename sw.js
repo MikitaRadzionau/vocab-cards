@@ -1,10 +1,11 @@
-// Офлайн-кэш. При изменении файлов увеличьте версию, чтобы обновился кэш.
-const CACHE = 'cards-v10';
+// Офлайн-кэш. При изменении файлов увеличьте версию в CACHE и ASSET_VERSION.
+const CACHE = 'cards-v11';
+const ASSET_VERSION = '2.3';
 const ASSETS = [
   './',
   './index.html',
-  './style.css',
-  './app.js',
+  `./style.css?v=${ASSET_VERSION}`,
+  `./app.js?v=${ASSET_VERSION}`,
   './manifest.webmanifest',
   './icons/icon-192.png',
   './icons/icon-512.png'
@@ -13,21 +14,32 @@ const ASSETS = [
 self.addEventListener('install', event => {
   event.waitUntil(
     caches.open(CACHE)
-      .then(cache => cache.addAll(ASSETS))
+      .then(cache => cache.addAll(
+        ASSETS.map(url => new Request(new URL(url, self.registration.scope).href, { cache: 'reload' }))
+      ))
       .then(() => self.skipWaiting())
   );
 });
 
 self.addEventListener('activate', event => {
-  event.waitUntil(
-    caches.keys()
-      .then(keys => Promise.all(
-        keys
-          .filter(key => key.startsWith('cards-') && key !== CACHE)
-          .map(key => caches.delete(key))
-      ))
-      .then(() => self.clients.claim())
-  );
+  event.waitUntil((async () => {
+    const keys = await caches.keys();
+    const hadOldCache = keys.some(key => key.startsWith('cards-') && key !== CACHE);
+    await Promise.all(
+      keys
+        .filter(key => key.startsWith('cards-') && key !== CACHE)
+        .map(key => caches.delete(key))
+    );
+    await self.clients.claim();
+    if (hadOldCache) {
+      // После обновления перезагружаем открытые окна, чтобы HTML, CSS и JS были одной версии.
+      // Не ждём завершения навигации внутри activate: иначе активация и загрузка страницы ждут друг друга.
+      const clients = await self.clients.matchAll({ type: 'window', includeUncontrolled: false });
+      for (const client of clients) {
+        client.navigate(client.url).catch(() => {});
+      }
+    }
+  })());
 });
 
 self.addEventListener('fetch', event => {
@@ -48,7 +60,7 @@ async function cacheFirst(event, request) {
   if (cached) {
     // Cache First: сразу отдаём кэш, обновляем его в фоне.
     event.waitUntil(
-      fetch(request)
+      fetch(request, { cache: 'no-cache' })
         .then(response => {
           if (response && response.ok) return cache.put(request, response.clone());
         })
