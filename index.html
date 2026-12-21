@@ -27,7 +27,7 @@
 <link rel="manifest" href="./manifest.webmanifest">
 <link rel="icon" type="image/png" sizes="192x192" href="./icons/icon-192.png">
 <link rel="apple-touch-icon" href="./icons/icon-192.png">
-<link rel="stylesheet" href="./style.css?v=2.3">
+<link rel="stylesheet" href="./style.css?v=2.4">
 <title>Слова — карточки английского</title>
 </head>
 <body>
@@ -61,6 +61,10 @@
     </div>
 
     <div class="study-tools">
+      <div class="segmented study-mode-switch" id="trainingModeSwitch" role="group" aria-label="Режим тренировки">
+        <button type="button" data-training-mode="normal" class="active" aria-pressed="true">Обычный</button>
+        <button type="button" data-training-mode="listening" aria-pressed="false">Аудирование</button>
+      </div>
       <button type="button" id="difficultStudyBtn" class="btn secondary small" hidden>Сложные <span id="studyDifficultCount">0</span></button>
     </div>
     <div id="studyModeBar" class="study-mode-bar" hidden>
@@ -70,14 +74,31 @@
 
     <div id="studyArea" hidden>
       <div id="card" class="flashcard" tabindex="0" role="button" aria-label="Показать перевод">
-        <div class="inner" aria-hidden="true">
-          <div class="face front">
+        <div class="inner">
+          <div class="face front" aria-hidden="false">
+            <button type="button" id="speakFrontBtn" class="speak-btn face-speak" aria-label="Прослушать слово" title="Прослушать слово">
+              <svg viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M4 9v6h4l5 4V5L8 9H4z"/><path d="M16 8.5a5 5 0 0 1 0 7"/><path d="M18.5 6a8.5 8.5 0 0 1 0 12"/></svg>
+            </button>
             <span id="frontWord" class="word"></span>
             <span id="frontTranscription" class="transcription"></span>
-            <span class="hint">Нажми, чтобы увидеть перевод</span>
+            <span id="frontHint" class="hint">Нажми, чтобы увидеть перевод</span>
+            <form id="listenFront" class="listen-front" hidden novalidate autocomplete="off">
+              <button type="button" id="listenPlayBtn" class="listen-play" aria-label="Прослушать слово ещё раз" title="Прослушать ещё раз">
+                <svg viewBox="0 0 24 24" width="30" height="30" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M4 9v6h4l5 4V5L8 9H4z"/><path d="M16 8.5a5 5 0 0 1 0 7"/><path d="M18.5 6a8.5 8.5 0 0 1 0 12"/></svg>
+              </button>
+              <input id="listenInput" class="listen-input" type="text" placeholder="Введите слово на слух" autocomplete="off" autocapitalize="off" autocorrect="off" spellcheck="false" enterkeyhint="done" maxlength="64" aria-label="Введите услышанное слово">
+              <button type="submit" id="listenCheckBtn" class="listen-check-btn">Проверить</button>
+              <p id="listenHint" class="listen-hint" aria-live="polite"></p>
+            </form>
           </div>
-          <div class="face back">
-            <span id="backWord" class="word"></span>
+          <div class="face back" aria-hidden="true">
+            <button type="button" id="speakBackBtn" class="speak-btn face-speak" aria-label="Прослушать слово" title="Прослушать слово">
+              <svg viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M4 9v6h4l5 4V5L8 9H4z"/><path d="M16 8.5a5 5 0 0 1 0 7"/><path d="M18.5 6a8.5 8.5 0 0 1 0 12"/></svg>
+            </button>
+            <span id="backFrontWord" class="word back-english" hidden></span>
+            <span id="backTranscription" class="transcription back-transcription" hidden></span>
+            <span id="backWord" class="word back-meaning"></span>
+            <div id="listenResult" class="listen-result" hidden></div>
             <span id="backExample" class="example"></span>
           </div>
         </div>
@@ -139,6 +160,21 @@
         <div><span>Новых</span><strong id="statNew">0</strong></div>
         <div><span>Выучено</span><strong id="statLearned">0</strong></div>
       </div>
+    </div>
+
+    <h2>Тренировка</h2>
+    <div class="panel">
+      <p class="setting-label">Режим тренировки</p>
+      <div class="segmented" id="settingsTrainingMode" role="group" aria-label="Режим тренировки">
+        <button type="button" data-training-mode="normal" class="active" aria-pressed="true">Обычный</button>
+        <button type="button" data-training-mode="listening" aria-pressed="false">Аудирование</button>
+      </div>
+      <label class="toggle-row" id="autoSpeakRow">
+        <input type="checkbox" id="autoSpeakToggle">
+        <span>Автоозвучивание при открытии и перевороте карточки</span>
+      </label>
+      <p id="speechUnsupportedHint" class="hint-text" hidden>Озвучивание слов недоступно в этом браузере — доступен только обычный режим.</p>
+      <p id="listeningHint" class="hint-text">В режиме «Аудирование» слово озвучивается автоматически, а его написание скрывается до проверки. На телефоне звук включается после первого касания экрана.</p>
     </div>
 
     <h2>Регулярность</h2>
@@ -204,7 +240,7 @@
       <button type="button" id="installBtn" class="btn secondary block" hidden>Установить на устройство</button>
       <p class="muted small-text">Работает офлайн. Данные хранятся только на этом устройстве — делайте резервные копии.</p>
       <p class="muted small-text">На iPhone установка: «Поделиться» → «На экран „Домой“».</p>
-      <p class="muted small-text">Версия 2.3 · интервальное повторение и календарь активности</p>
+      <p class="muted small-text">Версия 2.4 · озвучивание слов и режим аудирования</p>
     </div>
   </section>
 </main>
@@ -267,6 +303,6 @@
 <div id="toastHost" class="toast-host" aria-live="polite" aria-atomic="true"></div>
 
 <noscript><p class="noscript">Для работы приложения нужен JavaScript.</p></noscript>
-<script src="./app.js?v=2.3"></script>
+<script src="./app.js?v=2.4"></script>
 </body>
 </html>

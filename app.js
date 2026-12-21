@@ -7,8 +7,9 @@ const STORE_KEY = 'cards-v2';
 const LEGACY_KEY = 'cards-v1';
 const META_KEY = 'cards-meta-v1';
 const LEGACY_INTERVALS = [0, 1, 3, 7, 14, 30];
-const DEFAULT_META = { lastBackupAt: 0, backupSnoozeUntil: 0, theme: 'auto' };
+const DEFAULT_META = { lastBackupAt: 0, backupSnoozeUntil: 0, theme: 'auto', autoSpeak: false, trainingMode: 'normal' };
 const RATING_LABELS = { again: 'Снова', hard: 'Трудно', good: 'Хорошо', easy: 'Легко' };
+const SPEECH_RATE = 0.95;
 const ACTIVITY_DB = 'vocab-cards-activity';
 const ACTIVITY_STORE = 'activity';
 const ACTIVITY_DB_VERSION = 1;
@@ -17,6 +18,16 @@ const DIFFICULT_EF = 2.1;
 const LEARNED_MIN_INTERVAL = 7;
 const LEARNED_MIN_REPETITION = 2;
 const MONTHS_NOM = ['Январь', 'Февраль', 'Март', 'Апрель', 'Май', 'Июнь', 'Июль', 'Август', 'Сентябрь', 'Октябрь', 'Ноябрь', 'Декабрь'];
+
+const speechSupported = (() => {
+  try {
+    return typeof window !== 'undefined'
+      && 'speechSynthesis' in window
+      && typeof window.SpeechSynthesisUtterance === 'function';
+  } catch {
+    return false;
+  }
+})();
 
 const $ = (sel, root = document) => root.querySelector(sel);
 const $$ = (sel, root = document) => Array.from(root.querySelectorAll(sel));
@@ -28,6 +39,12 @@ let queue = [];
 let current = null;
 let isFlipped = false;
 let sessionRated = 0;
+let speechVoices = [];
+let preferredVoice = null;
+let speechUnlocked = false;
+let autoSpokenForCard = false;
+let listeningChecked = false;
+let listeningCorrect = false;
 let editingId = null;
 let pendingImport = null;
 let confirmAction = null;
@@ -233,6 +250,8 @@ function loadData() {
     meta = { ...DEFAULT_META, ...savedMeta };
   }
   if (!['auto', 'light', 'dark'].includes(meta.theme)) meta.theme = 'auto';
+  meta.autoSpeak = meta.autoSpeak === true;
+  meta.trainingMode = (meta.trainingMode === 'listening' && speechSupported) ? 'listening' : 'normal';
 
   const raw = storageGet(STORE_KEY);
   if (raw !== null) {
@@ -252,6 +271,110 @@ function saveCards() {
   if (!ok) toast('Не удалось сохранить данные на устройстве', 'error', 4000);
 }
 function saveMeta() { storageSet(META_KEY, JSON.stringify(meta)); }
+
+/* ===== Озвучивание (Web Speech API) ===== */
+function pickEnglishVoice(voices) {
+  let best = null;
+  let bestScore = -Infinity;
+  for (const voice of Array.isArray(voices) ? voices : []) {
+    if (!voice) continue;
+    const lang = String(voice.lang || '').replace('_', '-').toLowerCase();
+    if (!lang.startsWith('en')) continue;
+    const name = String(voice.name || '');
+    let score = 0;
+    if (lang === 'en-us' || lang === 'en-gb') score += 30;
+    else score += 10;
+    if (voice.localService) score += 12;
+    if (voice.default) score += 4;
+    if (/google (us|uk) english/i.test(name)) score += 18;
+    if (/(samantha|daniel|karen|moira|tessa|alex|serena)/i.test(name)) score += 16;
+    if (/microsoft/i.test(name) && /(aria|jenny|guy|zira|david|mark|hazel|sarah|natural)/i.test(name)) score += 14;
+    if (/enhanced|premium|natural/i.test(name)) score += 8;
+    if (score > bestScore) {
+      bestScore = score;
+      best = voice;
+    }
+  }
+  return best;
+}
+
+function refreshSpeechVoices() {
+  if (!speechSupported) return;
+  try {
+    speechVoices = window.speechSynthesis.getVoices() || [];
+  } catch {
+    speechVoices = [];
+  }
+  preferredVoice = pickEnglishVoice(speechVoices);
+}
+
+function stopSpeaking() {
+  if (!speechSupported) return;
+  try {
+    window.speechSynthesis.cancel();
+  } catch { /* ignore */ }
+}
+
+function speakWord(text) {
+  const value = String(text == null ? '' : text).trim();
+  if (!value || !speechSupported) return false;
+  try {
+    const synth = window.speechSynthesis;
+    synth.cancel();
+    if (!preferredVoice) refreshSpeechVoices();
+    if (synth.paused) synth.resume();
+    const utterance = new SpeechSynthesisUtterance(value);
+    if (preferredVoice) {
+      utterance.voice = preferredVoice;
+      utterance.lang = preferredVoice.lang || 'en-US';
+    } else {
+      utterance.lang = 'en-US';
+    }
+    utterance.rate = SPEECH_RATE;
+    utterance.pitch = 1;
+    utterance.volume = 1;
+    synth.speak(utterance);
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+function isListeningMode() {
+  return speechSupported && meta.trainingMode === 'listening';
+}
+
+function handleSpeechUnlock(event) {
+  if (speechUnlocked) return;
+  speechUnlocked = true;
+  if (!speechSupported) return;
+  refreshSpeechVoices();
+
+  const target = event && event.target instanceof Element ? event.target : null;
+  const onControl = target ? !!target.closest('button, a, .tabbar') : false;
+  const inCard = target ? !!target.closest('#card') : false;
+  if (!onControl && current && !autoSpokenForCard) {
+    if (isListeningMode() && !listeningChecked) {
+      autoSpokenForCard = true;
+      speakWord(current.front);
+      return;
+    }
+    if (!isListeningMode() && meta.autoSpeak && !isFlipped && !inCard) {
+      autoSpokenForCard = true;
+      speakWord(current.front);
+      return;
+    }
+  }
+
+  // На iOS Safari и Android Chrome первый вызов синтеза должен прозвучать из жеста пользователя.
+  try {
+    const warm = new SpeechSynthesisUtterance(' ');
+    warm.lang = preferredVoice && preferredVoice.lang ? preferredVoice.lang : 'en-US';
+    warm.volume = 0;
+    warm.rate = 2;
+    window.speechSynthesis.speak(warm);
+  } catch { /* ignore */ }
+}
 
 /* ===== Тема ===== */
 function resolvedTheme() {
@@ -891,6 +1014,62 @@ function updateStudyModeUI() {
   if (label) label.textContent = `сложные слова · ${difficultTotal()}`;
 }
 
+function updateTrainingModeUI() {
+  $$('[data-training-mode]').forEach(button => {
+    const mode = button.dataset.trainingMode;
+    const active = meta.trainingMode === mode;
+    button.classList.toggle('active', active);
+    button.setAttribute('aria-pressed', String(active));
+    if (mode === 'listening') {
+      button.disabled = !speechSupported;
+      button.setAttribute('aria-disabled', String(!speechSupported));
+      button.title = speechSupported ? '' : 'Озвучивание недоступно в этом браузере';
+    }
+  });
+
+  const studySwitch = $('#trainingModeSwitch');
+  if (studySwitch) studySwitch.hidden = !speechSupported;
+
+  const toggle = $('#autoSpeakToggle');
+  if (toggle) {
+    toggle.checked = !!meta.autoSpeak && speechSupported;
+    toggle.disabled = !speechSupported;
+  }
+  const autoSpeakRow = $('#autoSpeakRow');
+  if (autoSpeakRow) autoSpeakRow.hidden = !speechSupported;
+  const unsupportedHint = $('#speechUnsupportedHint');
+  if (unsupportedHint) unsupportedHint.hidden = speechSupported;
+  const listeningHint = $('#listeningHint');
+  if (listeningHint) listeningHint.hidden = !speechSupported;
+
+  const frontSpeak = $('#speakFrontBtn');
+  const backSpeak = $('#speakBackBtn');
+  if (frontSpeak) frontSpeak.hidden = !speechSupported || isListeningMode();
+  if (backSpeak) backSpeak.hidden = !speechSupported;
+}
+
+function setTrainingMode(mode) {
+  const next = (mode === 'listening' && speechSupported) ? 'listening' : 'normal';
+  if (meta.trainingMode === next) {
+    updateTrainingModeUI();
+    return;
+  }
+  meta.trainingMode = next;
+  saveMeta();
+  if (isListeningMode()) stopSpeaking();
+  updateTrainingModeUI();
+  if (!$('#view-study').hidden) startStudy(studyMode);
+  else stopSpeaking();
+}
+
+function setAutoSpeak(enabled) {
+  const next = !!enabled && speechSupported;
+  meta.autoSpeak = next;
+  saveMeta();
+  if (!next) stopSpeaking();
+  updateTrainingModeUI();
+}
+
 function startStudy(mode = 'due') {
   studyMode = mode === 'difficult' ? 'difficult' : 'due';
   const end = endOfToday();
@@ -912,7 +1091,16 @@ function startStudy(mode = 'due') {
   nextCard();
 }
 
-function cardAriaLabel(card, flipped) {
+function cardAriaLabel(card, flipped, listening = isListeningMode()) {
+  if (listening) {
+    if (!flipped) return 'Аудирование · Прослушайте слово и введите его написание';
+    const parts = [`Слово: ${card.front}`];
+    if (card.transcription) parts.push(card.transcription);
+    parts.push(`Перевод: ${card.back}`);
+    if (card.example) parts.push(`Пример: ${card.example}`);
+    parts.push('Оцените, насколько хорошо помните слово');
+    return parts.join(' · ');
+  }
   const parts = [`Слово: ${card.front}`];
   if (card.transcription) parts.push(card.transcription);
   if (flipped) {
@@ -925,9 +1113,20 @@ function cardAriaLabel(card, flipped) {
   return parts.join(' · ');
 }
 
+function updateFaceAria(flipped) {
+  const front = $('#card .front');
+  const back = $('#card .back');
+  if (front) front.setAttribute('aria-hidden', String(!!flipped));
+  if (back) back.setAttribute('aria-hidden', String(!flipped));
+}
+
 function nextCard() {
+  stopSpeaking();
   current = queue.shift() || null;
   isFlipped = false;
+  listeningChecked = false;
+  listeningCorrect = false;
+  autoSpokenForCard = false;
 
   const area = $('#studyArea');
   const empty = $('#studyEmpty');
@@ -956,36 +1155,155 @@ function nextCard() {
     return;
   }
 
+  const listening = isListeningMode();
   area.hidden = false;
   empty.hidden = true;
   answers.hidden = true;
   card.classList.remove('flipped');
-  card.setAttribute('aria-label', cardAriaLabel(current, false));
+  card.classList.toggle('listening', listening);
+  card.setAttribute('aria-label', cardAriaLabel(current, false, listening));
+  updateFaceAria(false);
 
-  $('#frontWord').textContent = current.front;
-  const transcription = $('#frontTranscription');
-  transcription.textContent = current.transcription;
-  transcription.hidden = !current.transcription;
+  const frontWord = $('#frontWord');
+  const frontTranscription = $('#frontTranscription');
+  const frontHint = $('#frontHint');
+  const listenFront = $('#listenFront');
+  const listenInput = $('#listenInput');
+  const listenHint = $('#listenHint');
+  const backFrontWord = $('#backFrontWord');
+  const backTranscription = $('#backTranscription');
+  const listenResult = $('#listenResult');
 
-  $('#backWord').textContent = current.back;
+  if (frontWord) {
+    frontWord.textContent = current.front;
+    frontWord.hidden = listening;
+  }
+  if (frontTranscription) {
+    frontTranscription.textContent = current.transcription;
+    frontTranscription.hidden = listening || !current.transcription;
+  }
+  if (frontHint) frontHint.hidden = listening;
+  if (listenFront) listenFront.hidden = !listening;
+  if (listenInput) {
+    listenInput.value = '';
+    listenInput.classList.remove('invalid');
+  }
+  if (listenHint) {
+    listenHint.textContent = '';
+    listenHint.classList.remove('error');
+  }
+  if (backFrontWord) {
+    backFrontWord.textContent = current.front;
+    backFrontWord.hidden = true;
+  }
+  if (backTranscription) {
+    backTranscription.textContent = current.transcription;
+    backTranscription.hidden = true;
+  }
+  if (listenResult) {
+    listenResult.textContent = '';
+    listenResult.className = 'listen-result';
+    listenResult.hidden = true;
+  }
+
+  const backWord = $('#backWord');
+  if (backWord) backWord.textContent = current.back;
   const example = $('#backExample');
-  example.textContent = current.example;
-  example.hidden = !current.example;
+  if (example) {
+    example.textContent = current.example;
+    example.hidden = !current.example;
+  }
 
   const frontFace = card.querySelector('.front');
   const backFace = card.querySelector('.back');
   if (frontFace) frontFace.scrollTop = 0;
   if (backFace) backFace.scrollTop = 0;
 
+  updateTrainingModeUI();
   counter.textContent = `Осталось: ${queue.length + 1}${sessionRated ? ` · оценено: ${sessionRated}` : ''}`;
+
+  if (speechSupported) {
+    if (listening) {
+      if (speechUnlocked) {
+        autoSpokenForCard = true;
+        speakWord(current.front);
+      }
+    } else if (meta.autoSpeak && speechUnlocked) {
+      autoSpokenForCard = true;
+      speakWord(current.front);
+    }
+  }
 }
 
 function flipCard() {
   if (!current) return;
+  if (isListeningMode()) return;
   isFlipped = !isFlipped;
-  $('#card').classList.toggle('flipped', isFlipped);
-  $('#card').setAttribute('aria-label', cardAriaLabel(current, isFlipped));
+  const card = $('#card');
+  card.classList.toggle('flipped', isFlipped);
+  card.setAttribute('aria-label', cardAriaLabel(current, isFlipped, false));
   $('#answers').hidden = !isFlipped;
+  updateFaceAria(isFlipped);
+  if (isFlipped && meta.autoSpeak && speechSupported) {
+    autoSpokenForCard = true;
+    speakWord(current.front);
+  }
+}
+
+function checkListeningAnswer() {
+  if (!current || !isListeningMode() || listeningChecked) return;
+  const input = $('#listenInput');
+  const hint = $('#listenHint');
+  const raw = input ? input.value : '';
+  const answer = raw.trim().toLowerCase();
+  if (!answer) {
+    if (hint) {
+      hint.textContent = 'Введите слово, которое услышали';
+      hint.classList.add('error');
+    }
+    if (input) {
+      input.classList.add('invalid');
+      input.focus();
+    }
+    return;
+  }
+
+  listeningChecked = true;
+  listeningCorrect = answer === current.front.trim().toLowerCase();
+  isFlipped = true;
+
+  const card = $('#card');
+  if (card) {
+    card.classList.add('flipped');
+    card.setAttribute('aria-label', cardAriaLabel(current, true, true));
+  }
+  updateFaceAria(true);
+  const answers = $('#answers');
+  if (answers) answers.hidden = false;
+
+  const backFrontWord = $('#backFrontWord');
+  if (backFrontWord) {
+    backFrontWord.textContent = current.front;
+    backFrontWord.hidden = false;
+  }
+  const backTranscription = $('#backTranscription');
+  if (backTranscription) {
+    backTranscription.textContent = current.transcription;
+    backTranscription.hidden = !current.transcription;
+  }
+  const result = $('#listenResult');
+  if (result) {
+    result.className = `listen-result ${listeningCorrect ? 'correct' : 'wrong'}`;
+    result.textContent = listeningCorrect
+      ? '✓ Верно'
+      : `✗ Неверно · Введено: «${raw.trim()}»`;
+    result.hidden = false;
+  }
+  if (hint) {
+    hint.textContent = '';
+    hint.classList.remove('error');
+  }
+  if (input) input.blur();
 }
 
 function rateCard(rating) {
@@ -1195,6 +1513,8 @@ function renderSettings() {
     button.classList.toggle('active', active);
     button.setAttribute('aria-pressed', String(active));
   });
+
+  updateTrainingModeUI();
 }
 
 function updateAll() {
@@ -1211,6 +1531,7 @@ function showTab(name, options = {}) {
   const known = ['study', 'cards', 'settings'];
   if (!known.includes(name)) name = 'study';
   refreshDayState();
+  stopSpeaking();
 
   $$('.tabbar [data-tab]').forEach(button => {
     const active = button.dataset.tab === name;
@@ -1254,17 +1575,25 @@ function refreshCurrentCardText() {
   $('#frontWord').textContent = current.front;
   const transcription = $('#frontTranscription');
   transcription.textContent = current.transcription;
-  transcription.hidden = !current.transcription;
+  transcription.hidden = isListeningMode() || !current.transcription;
   $('#backWord').textContent = current.back;
   const example = $('#backExample');
   example.textContent = current.example;
   example.hidden = !current.example;
+  const backFrontWord = $('#backFrontWord');
+  if (backFrontWord) backFrontWord.textContent = current.front;
+  const backTranscription = $('#backTranscription');
+  if (backTranscription) {
+    backTranscription.textContent = current.transcription;
+    if (!backTranscription.hidden) backTranscription.hidden = !current.transcription;
+  }
   $('#card').setAttribute('aria-label', cardAriaLabel(current, isFlipped));
 }
 
 function openWordDialog(card = null) {
   const dialog = $('#wordDialog');
   if (!dialog) return;
+  stopSpeaking();
   editingId = card ? String(card.id) : null;
   $('#wordDialogTitle').textContent = card ? 'Редактировать карточку' : 'Новая карточка';
   $('#fFront').value = card ? card.front : '';
@@ -1340,6 +1669,7 @@ function saveWordFromForm() {
 function openConfirm(title, message, confirmLabel, action, danger = false) {
   const dialog = $('#confirmDialog');
   if (!dialog) return;
+  stopSpeaking();
   $('#confirmTitle').textContent = title;
   $('#confirmMessage').textContent = message;
   const ok = $('#confirmOk');
@@ -1540,6 +1870,7 @@ async function handleImportFile(file) {
       ? `В текущей базе ${cardCount(cards.length)}. При объединении совпадения обновятся по более свежему прогрессу.`
       : 'Текущая база пуста.';
     const dialog = $('#importDialog');
+    stopSpeaking();
     if (dialog.open) dialog.close();
     dialog.showModal();
   } catch (error) {
@@ -1641,6 +1972,55 @@ function bindEvents() {
   });
 
   $('#card')?.addEventListener('click', flipCard);
+  $('#speakFrontBtn')?.addEventListener('click', event => {
+    event.stopPropagation();
+    if (current) speakWord(current.front);
+  });
+  $('#speakBackBtn')?.addEventListener('click', event => {
+    event.stopPropagation();
+    if (current) speakWord(current.front);
+  });
+  $('#listenFront')?.addEventListener('click', event => event.stopPropagation());
+  $('#listenPlayBtn')?.addEventListener('click', event => {
+    event.stopPropagation();
+    if (!current) return;
+    autoSpokenForCard = true;
+    speakWord(current.front);
+  });
+  $('#listenFront')?.addEventListener('submit', event => {
+    event.preventDefault();
+    checkListeningAnswer();
+  });
+  $('#listenInput')?.addEventListener('input', () => {
+    const input = $('#listenInput');
+    if (input) input.classList.remove('invalid');
+    const hint = $('#listenHint');
+    if (hint) {
+      hint.textContent = '';
+      hint.classList.remove('error');
+    }
+  });
+  $$('[data-training-mode]').forEach(button => {
+    button.addEventListener('click', () => setTrainingMode(button.dataset.trainingMode));
+  });
+  $('#autoSpeakToggle')?.addEventListener('change', event => {
+    setAutoSpeak(event.target.checked);
+  });
+
+  if (speechSupported) {
+    const unlockOptions = { capture: true, passive: true };
+    document.addEventListener('pointerdown', handleSpeechUnlock, unlockOptions);
+    document.addEventListener('touchstart', handleSpeechUnlock, unlockOptions);
+    document.addEventListener('keydown', handleSpeechUnlock, unlockOptions);
+    document.addEventListener('click', handleSpeechUnlock, unlockOptions);
+    refreshSpeechVoices();
+    try {
+      window.speechSynthesis.addEventListener('voiceschanged', refreshSpeechVoices);
+    } catch {
+      window.speechSynthesis.onvoiceschanged = refreshSpeechVoices;
+    }
+  }
+
   $('#difficultStudyBtn')?.addEventListener('click', () => showTab('study', { mode: 'difficult' }));
   $('#studyModeReset')?.addEventListener('click', () => startStudy('due'));
 
@@ -1749,7 +2129,10 @@ function bindEvents() {
   }
 
   document.addEventListener('visibilitychange', () => {
-    if (document.hidden) return;
+    if (document.hidden) {
+      stopSpeaking();
+      return;
+    }
     const dayChanged = refreshDayState();
     updateStats();
     renderSettings();
