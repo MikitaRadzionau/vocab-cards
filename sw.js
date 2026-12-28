@@ -1,11 +1,12 @@
 // Офлайн-кэш. При изменении файлов увеличьте версию в CACHE и ASSET_VERSION.
-const CACHE = 'cards-v12';
-const ASSET_VERSION = '2.4';
+const CACHE = 'cards-v13';
+const ASSET_VERSION = '2.5';
 const ASSETS = [
   './',
   './index.html',
   `./style.css?v=${ASSET_VERSION}`,
   `./app.js?v=${ASSET_VERSION}`,
+  `./backup-zip.js?v=${ASSET_VERSION}`,
   './manifest.webmanifest',
   './icons/icon-192.png',
   './icons/icon-512.png'

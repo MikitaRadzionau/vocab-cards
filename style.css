@@ -846,6 +846,105 @@ dialog.sheet form{margin:0}
 
 .noscript{text-align:center;padding:24px;color:var(--muted)}
 
+/* ===== Аудио карточки ===== */
+.audio-block{margin:14px 0 4px;padding:12px;border:1px solid var(--line);border-radius:14px;background:var(--surface-2)}
+.audio-head{display:flex;align-items:center;justify-content:space-between;gap:8px;margin-bottom:10px}
+.audio-head strong{font-size:13px}
+.audio-status{font-size:12px;font-weight:600}
+.audio-controls{display:flex;flex-wrap:wrap;gap:8px}
+.audio-controls .btn{flex:1 1 auto}
+.audio-controls .file-btn{display:inline-flex;align-items:center;justify-content:center}
+.audio-controls .file-btn.disabled{opacity:.5;pointer-events:none}
+.audio-block .hint-text{margin:8px 0 0}
+.audio-block .form-error{margin:6px 0 0}
+.audio-block .form-error:empty{display:none}
+.audio-trim{display:flex;gap:10px;margin-top:10px}
+.audio-trim-field{flex:1;min-width:0;display:flex;flex-direction:column;gap:4px;font-size:12px;font-weight:600;color:var(--muted)}
+.audio-trim-field input{width:100%;padding:9px 10px;border:1px solid var(--line);border-radius:10px;background:var(--bg-elevated);color:var(--ink);font-size:15px;font-weight:400}
+
+/* ===== Индикаторы и вкладки «Ещё» ===== */
+.tabbar button{position:relative}
+.tab-dot{position:absolute;top:6px;right:calc(50% - 22px);width:9px;height:9px;border-radius:50%;background:var(--bad);box-shadow:0 0 0 2px var(--surface)}
+.tab-dot.inline-dot{position:static;display:inline-block;width:8px;height:8px;margin-left:5px;vertical-align:middle;box-shadow:none}
+.more-tabs{margin:8px 0 14px}
+.chip.audio{background:var(--blue-soft);color:var(--blue)}
+
+/* ===== Спорт и привычки ===== */
+.sport-today .setting-label{margin-bottom:8px}
+.sport-workouts{display:flex;flex-direction:column;gap:8px}
+.sport-workout-item{padding:10px 12px;border-radius:12px;background:var(--surface-2);border:1px solid var(--line);display:flex;flex-direction:column;gap:2px}
+.sport-workout-item strong{font-size:14px;line-height:1.35}
+.sport-workout-meta{font-size:12px;color:var(--muted);line-height:1.35}
+.sport-rest-note,.sport-moved-note{margin:0;padding:10px 12px;border-radius:12px;background:var(--surface-2);border:1px solid var(--line);color:var(--muted);font-size:13px;line-height:1.45}
+.sport-moved-note{background:var(--warn-soft);color:var(--ink);border-color:transparent;margin-bottom:8px}
+.sport-check{margin-top:10px}
+.sport-workouts .sport-check{margin-top:2px}
+.sport-move-btn{align-self:flex-start}
+.compact-field{margin:10px 0 0;font-size:12px}
+.compact-field input,.compact-field textarea{font-size:15px;padding:10px 12px}
+.compact-field textarea{min-height:56px}
+.plank-card{margin-top:10px;padding:12px;border:1px solid var(--line);border-radius:14px;background:var(--surface-2)}
+.plank-card .sport-check{margin-top:0}
+.plank-timer{display:flex;align-items:center;justify-content:space-between;gap:12px;margin-top:10px}
+.plank-timer-display{font-size:30px;line-height:1;font-variant-numeric:tabular-nums;letter-spacing:.02em}
+.plank-timer-actions{display:flex;gap:8px}
+.plank-card.running{border-color:var(--brand)}
+.plank-card.running .plank-timer-display{color:var(--brand)}
+:root[data-theme="dark"] .plank-card.running .plank-timer-display{color:var(--tab-active)}
+.plank-card.finished{border-color:var(--good);background:var(--good-soft)}
+.sport-streak-grid{grid-template-columns:repeat(2,1fr);gap:10px}
+.sport-cal-grid{margin-top:2px}
+.sport-cell{flex-direction:column;gap:2px;border:2px solid transparent;background:var(--surface-2)}
+.sport-cell .sport-day-num{line-height:1}
+.sport-cell.status-done{background:var(--good-soft);color:var(--good)}
+.sport-cell.status-planned{background:var(--blue-soft);color:var(--blue)}
+.sport-cell.status-missed{background:var(--bad-soft);color:var(--bad)}
+.sport-cell.status-rest{background:var(--surface-2);color:var(--muted)}
+.sport-cell.status-moved{background:var(--surface-2);color:var(--warn);border-color:var(--warn);border-style:dashed}
+.sport-cell.selected{border-color:var(--ink)}
+.sport-cell.selected.status-moved{border-color:var(--ink);border-style:solid}
+.sport-cell.today{box-shadow:0 0 0 2px var(--gold)}
+.sport-cell.today::after{display:none}
+.sport-marks{position:absolute;left:50%;bottom:4px;transform:translateX(-50%);display:flex;gap:3px}
+.sport-mark{display:block;width:5px;height:5px;border-radius:50%}
+.sport-mark.plank{background:var(--warn)}
+.sport-mark.stretch{background:var(--blue)}
+.sport-cal-legend{display:flex;flex-wrap:wrap;gap:6px 12px;margin-top:10px;color:var(--muted);font-size:11px;line-height:1.4}
+.sport-cal-legend span{display:inline-flex;align-items:center;gap:5px}
+.legend-swatch{display:inline-block;width:12px;height:12px;border-radius:4px;border:1px solid var(--line);background:var(--surface-2)}
+.legend-swatch.done{background:var(--good-soft);border-color:var(--good)}
+.legend-swatch.planned{background:var(--blue-soft);border-color:var(--blue)}
+.legend-swatch.missed{background:var(--bad-soft);border-color:var(--bad)}
+.legend-swatch.rest{background:var(--surface-2);border-color:var(--line)}
+.legend-swatch.moved{border:1px dashed var(--warn)}
+.legend-dot{display:inline-block;width:7px;height:7px;border-radius:50%}
+.legend-dot.plank{background:var(--warn)}
+.legend-dot.stretch{background:var(--blue)}
+.sport-day-details{display:flex;flex-direction:column;gap:10px;margin-top:14px;padding-top:14px;border-top:1px solid var(--line)}
+.sport-day-details:empty{display:none}
+.sport-day-details .sport-check{margin-top:0}
+.sport-day-details .compact-field{margin:0}
+.sport-details-head{display:flex;align-items:center;justify-content:space-between;gap:8px;flex-wrap:wrap}
+.sport-details-head strong{font-size:15px}
+.sport-details-habits{display:grid;grid-template-columns:repeat(2,1fr);gap:8px}
+.sport-details-habits .sport-check{padding:10px}
+.sport-status-badge{font-size:11px;font-weight:700;padding:3px 9px;border-radius:999px;white-space:nowrap;background:var(--surface-2);color:var(--muted)}
+.sport-status-badge.status-done{background:var(--good-soft);color:var(--good)}
+.sport-status-badge.status-planned{background:var(--blue-soft);color:var(--blue)}
+.sport-status-badge.status-missed{background:var(--bad-soft);color:var(--bad)}
+.sport-status-badge.status-moved{background:var(--warn-soft);color:var(--warn)}
+.schedule-editor{display:flex;flex-direction:column;gap:8px}
+.schedule-row{padding:10px 12px;border:1px solid var(--line);border-radius:12px;background:var(--surface-2)}
+.schedule-row-head{display:flex;align-items:center;justify-content:space-between;gap:8px;margin-bottom:8px}
+.schedule-row-head strong{font-size:14px}
+.schedule-kind-select{padding:7px 10px;border:1px solid var(--line);border-radius:10px;background:var(--surface);color:var(--ink);font-size:13px;font-weight:600}
+.schedule-kind-select:focus-visible{outline:3px solid var(--gold);outline-offset:2px}
+.schedule-fields{display:grid;grid-template-columns:minmax(0,1fr) 108px;gap:8px}
+.schedule-field{display:flex;flex-direction:column;gap:4px;font-size:11px;font-weight:600;color:var(--muted);min-width:0}
+.schedule-field input{width:100%;padding:9px 10px;border:1px solid var(--line);border-radius:10px;background:var(--bg-elevated);color:var(--ink);font-size:14px;font-weight:400}
+.schedule-field.disabled{opacity:.55}
+.schedule-field input:disabled{color:var(--muted)}
+
 /* ===== Адаптив и доступность ===== */
 @media (min-width:720px){
   .flashcard{height:min(52vh,400px)}

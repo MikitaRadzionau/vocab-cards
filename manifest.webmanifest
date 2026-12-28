@@ -33,6 +33,13 @@
       "description": "Добавить новую карточку",
       "url": "./index.html?tab=add",
       "icons": [{ "src": "./icons/icon-192.png", "sizes": "192x192", "type": "image/png" }]
+    },
+    {
+      "name": "Спорт на сегодня",
+      "short_name": "Спорт",
+      "description": "Открыть тренировку, планку и привычки",
+      "url": "./index.html?tab=sport",
+      "icons": [{ "src": "./icons/icon-192.png", "sizes": "192x192", "type": "image/png" }]
     }
   ]
 }

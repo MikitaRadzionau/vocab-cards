@@ -27,7 +27,7 @@
 <link rel="manifest" href="./manifest.webmanifest">
 <link rel="icon" type="image/png" sizes="192x192" href="./icons/icon-192.png">
 <link rel="apple-touch-icon" href="./icons/icon-192.png">
-<link rel="stylesheet" href="./style.css?v=2.4">
+<link rel="stylesheet" href="./style.css?v=2.5">
 <title>Слова — карточки английского</title>
 </head>
 <body>
@@ -152,68 +152,154 @@
   </section>
 
   <section id="view-settings" hidden>
-    <h2>Прогресс</h2>
-    <div class="panel">
-      <div class="stats-grid">
-        <div><span>Всего</span><strong id="statTotal">0</strong></div>
-        <div><span>На сегодня</span><strong id="statDue">0</strong></div>
-        <div><span>Новых</span><strong id="statNew">0</strong></div>
-        <div><span>Выучено</span><strong id="statLearned">0</strong></div>
+    <div class="segmented more-tabs" id="moreTabs" role="group" aria-label="Раздел настроек">
+      <button type="button" data-more-tab="words" class="active" aria-pressed="true">Слова</button>
+      <button type="button" data-more-tab="sport" aria-pressed="false">Спорт <span class="tab-dot inline-dot" id="sportTabDot" hidden aria-hidden="true"></span></button>
+    </div>
+
+    <div id="moreWords">
+      <h2>Прогресс</h2>
+      <div class="panel">
+        <div class="stats-grid">
+          <div><span>Всего</span><strong id="statTotal">0</strong></div>
+          <div><span>На сегодня</span><strong id="statDue">0</strong></div>
+          <div><span>Новых</span><strong id="statNew">0</strong></div>
+          <div><span>Выучено</span><strong id="statLearned">0</strong></div>
+        </div>
+      </div>
+
+      <h2>Тренировка</h2>
+      <div class="panel">
+        <p class="setting-label">Режим тренировки</p>
+        <div class="segmented" id="settingsTrainingMode" role="group" aria-label="Режим тренировки">
+          <button type="button" data-training-mode="normal" class="active" aria-pressed="true">Обычный</button>
+          <button type="button" data-training-mode="listening" aria-pressed="false">Аудирование</button>
+        </div>
+        <label class="toggle-row" id="autoSpeakRow">
+          <input type="checkbox" id="autoSpeakToggle">
+          <span>Автоозвучивание при открытии и перевороте карточки</span>
+        </label>
+        <p id="speechUnsupportedHint" class="hint-text" hidden>Озвучивание слов недоступно в этом браузере — доступен только обычный режим.</p>
+        <p id="listeningHint" class="hint-text">В режиме «Аудирование» слово озвучивается автоматически, а его написание скрывается до проверки. На телефоне звук включается после первого касания экрана. Если у карточки есть своё аудио, звучит оно, иначе — синтез речи.</p>
+      </div>
+
+      <h2>Регулярность</h2>
+      <div class="panel">
+        <div class="streak-grid">
+          <div><span>Серия</span><strong id="streakCurrent">0</strong><small>дней</small></div>
+          <div><span>Рекорд</span><strong id="streakBest">0</strong><small>дней</small></div>
+          <div><span>Активных</span><strong id="streakDays">0</strong><small>дней</small></div>
+        </div>
+        <p id="streakHint" class="muted small-text"></p>
+
+        <div class="calendar">
+          <div class="cal-head">
+            <button type="button" id="calPrev" class="cal-nav" aria-label="Предыдущий месяц">‹</button>
+            <strong id="calTitle" class="cal-title" aria-live="polite">Календарь</strong>
+            <button type="button" id="calNext" class="cal-nav" aria-label="Следующий месяц">›</button>
+          </div>
+          <div class="cal-weekdays" aria-hidden="true">
+            <span>Пн</span><span>Вт</span><span>Ср</span><span>Чт</span><span>Пт</span><span>Сб</span><span>Вс</span>
+          </div>
+          <div id="calGrid" class="cal-grid" role="group" aria-label="Дни месяца"></div>
+          <div class="heatmap-legend" aria-hidden="true">
+            <span>Меньше</span>
+            <i class="heat-key level-0"></i>
+            <i class="heat-key level-1"></i>
+            <i class="heat-key level-2"></i>
+            <i class="heat-key level-3"></i>
+            <i class="heat-key level-4"></i>
+            <span>Больше</span>
+          </div>
+        </div>
+
+        <div class="activity-stats">
+          <div class="segmented" id="statsPeriod" role="group" aria-label="Период статистики">
+            <button type="button" data-period="day" class="active" aria-pressed="true">День</button>
+            <button type="button" data-period="week" aria-pressed="false">Неделя</button>
+            <button type="button" data-period="month" aria-pressed="false">Месяц</button>
+          </div>
+          <div id="periodStats" class="period-stats" aria-live="polite"></div>
+        </div>
       </div>
     </div>
 
-    <h2>Тренировка</h2>
-    <div class="panel">
-      <p class="setting-label">Режим тренировки</p>
-      <div class="segmented" id="settingsTrainingMode" role="group" aria-label="Режим тренировки">
-        <button type="button" data-training-mode="normal" class="active" aria-pressed="true">Обычный</button>
-        <button type="button" data-training-mode="listening" aria-pressed="false">Аудирование</button>
-      </div>
-      <label class="toggle-row" id="autoSpeakRow">
-        <input type="checkbox" id="autoSpeakToggle">
-        <span>Автоозвучивание при открытии и перевороте карточки</span>
-      </label>
-      <p id="speechUnsupportedHint" class="hint-text" hidden>Озвучивание слов недоступно в этом браузере — доступен только обычный режим.</p>
-      <p id="listeningHint" class="hint-text">В режиме «Аудирование» слово озвучивается автоматически, а его написание скрывается до проверки. На телефоне звук включается после первого касания экрана.</p>
-    </div>
-
-    <h2>Регулярность</h2>
-    <div class="panel">
-      <div class="streak-grid">
-        <div><span>Серия</span><strong id="streakCurrent">0</strong><small>дней</small></div>
-        <div><span>Рекорд</span><strong id="streakBest">0</strong><small>дней</small></div>
-        <div><span>Активных</span><strong id="streakDays">0</strong><small>дней</small></div>
-      </div>
-      <p id="streakHint" class="muted small-text"></p>
-
-      <div class="calendar">
-        <div class="cal-head">
-          <button type="button" id="calPrev" class="cal-nav" aria-label="Предыдущий месяц">‹</button>
-          <strong id="calTitle" class="cal-title" aria-live="polite">Календарь</strong>
-          <button type="button" id="calNext" class="cal-nav" aria-label="Следующий месяц">›</button>
-        </div>
-        <div class="cal-weekdays" aria-hidden="true">
-          <span>Пн</span><span>Вт</span><span>Ср</span><span>Чт</span><span>Пт</span><span>Сб</span><span>Вс</span>
-        </div>
-        <div id="calGrid" class="cal-grid" role="group" aria-label="Дни месяца"></div>
-        <div class="heatmap-legend" aria-hidden="true">
-          <span>Меньше</span>
-          <i class="heat-key level-0"></i>
-          <i class="heat-key level-1"></i>
-          <i class="heat-key level-2"></i>
-          <i class="heat-key level-3"></i>
-          <i class="heat-key level-4"></i>
-          <span>Больше</span>
+    <div id="moreSport" hidden>
+      <h2>Сегодня</h2>
+      <div class="panel sport-today">
+        <p class="setting-label" id="sportTodayLabel">Сегодня</p>
+        <div id="sportTodayWorkout" class="sport-workouts"></div>
+        <label class="field compact-field" for="sportTodayNote">Заметка (веса, самочувствие)
+          <textarea id="sportTodayNote" rows="2" maxlength="500" placeholder="Например, присед 60 кг, чувствую себя бодро"></textarea>
+        </label>
+        <label class="toggle-row sport-check">
+          <input type="checkbox" id="sportTodayStretch">
+          <span>Сделал растяжку сегодня</span>
+        </label>
+        <div class="plank-card">
+          <label class="toggle-row sport-check">
+            <input type="checkbox" id="sportTodayPlank">
+            <span>Планка выполнена</span>
+          </label>
+          <div class="plank-timer" aria-label="Таймер планки на 60 секунд">
+            <strong id="plankTimerDisplay" class="plank-timer-display">01:00</strong>
+            <div class="plank-timer-actions">
+              <button type="button" id="plankTimerToggle" class="btn small primary">Старт</button>
+              <button type="button" id="plankTimerReset" class="btn small ghost">Сброс</button>
+            </div>
+          </div>
         </div>
       </div>
 
-      <div class="activity-stats">
-        <div class="segmented" id="statsPeriod" role="group" aria-label="Период статистики">
-          <button type="button" data-period="day" class="active" aria-pressed="true">День</button>
-          <button type="button" data-period="week" aria-pressed="false">Неделя</button>
-          <button type="button" data-period="month" aria-pressed="false">Месяц</button>
+      <h2>Календарь и серии</h2>
+      <div class="panel">
+        <div class="streak-grid sport-streak-grid">
+          <div><span>Планка · серия</span><strong id="plankStreakCurrent">0</strong><small>дней</small></div>
+          <div><span>Планка · рекорд</span><strong id="plankStreakBest">0</strong><small>дней</small></div>
+          <div><span>График · серия</span><strong id="scheduleStreakCurrent">0</strong><small>дней</small></div>
+          <div><span>График · рекорд</span><strong id="scheduleStreakBest">0</strong><small>дней</small></div>
         </div>
-        <div id="periodStats" class="period-stats" aria-live="polite"></div>
+        <p id="sportStreakHint" class="muted small-text"></p>
+
+        <div class="calendar sport-calendar">
+          <div class="cal-head">
+            <button type="button" id="sportCalPrev" class="cal-nav" aria-label="Предыдущий месяц">‹</button>
+            <strong id="sportCalTitle" class="cal-title" aria-live="polite">Календарь</strong>
+            <button type="button" id="sportCalNext" class="cal-nav" aria-label="Следующий месяц">›</button>
+          </div>
+          <div class="cal-weekdays" aria-hidden="true">
+            <span>Пн</span><span>Вт</span><span>Ср</span><span>Чт</span><span>Пт</span><span>Сб</span><span>Вс</span>
+          </div>
+          <div id="sportCalGrid" class="cal-grid sport-cal-grid" role="group" aria-label="Дни месяца"></div>
+          <div class="sport-cal-legend" aria-hidden="true">
+            <span><i class="legend-swatch done"></i>Выполнена</span>
+            <span><i class="legend-swatch planned"></i>Запланирована</span>
+            <span><i class="legend-swatch missed"></i>Пропущена</span>
+            <span><i class="legend-swatch rest"></i>Отдых</span>
+            <span><i class="legend-swatch moved"></i>Перенесена</span>
+            <span><i class="legend-dot plank"></i>Планка</span>
+            <span><i class="legend-dot stretch"></i>Растяжка</span>
+          </div>
+        </div>
+        <div id="sportDayDetails" class="sport-day-details" aria-live="polite"></div>
+      </div>
+
+      <h2>Расписание тренировок</h2>
+      <div class="panel">
+        <div id="sportScheduleEditor" class="schedule-editor"></div>
+        <button type="button" id="sportScheduleSave" class="btn primary block">Сохранить расписание</button>
+        <p class="hint-text">Изменения применяются с сегодняшнего дня; прошлые отметки сохраняются. Время тренировки используется для .ics-файла.</p>
+      </div>
+
+      <h2>Напоминания</h2>
+      <div class="panel">
+        <label class="field compact-field" for="plankReminderTime">Утренняя планка, время напоминания
+          <input type="time" id="plankReminderTime" step="300">
+        </label>
+        <p class="hint-text">Время тренировок задаётся отдельно для каждого дня в расписании выше.</p>
+        <button type="button" id="exportWorkoutIcsBtn" class="btn secondary block">Скачать .ics тренировок</button>
+        <button type="button" id="exportPlankIcsBtn" class="btn secondary block">Скачать .ics планки</button>
+        <p class="hint-text">Файлы открываются в системном календаре. Если расписание или время изменились, импортируйте новый .ics и удалите старые события.</p>
       </div>
     </div>
 
@@ -221,9 +307,12 @@
     <div class="panel">
       <p class="muted" id="backupStatus"></p>
       <button type="button" id="exportBtn" class="btn primary block">Сохранить копию (.json)</button>
-      <button type="button" id="importBtn" class="btn secondary block">Импортировать из файла</button>
+      <button type="button" id="importBtn" class="btn secondary block">Импортировать из файла (.json)</button>
       <input type="file" id="importInput" accept=".json,application/json" hidden>
-      <p class="hint-text">На телефоне откроется системное меню «Поделиться», и файл можно сохранить в «Файлы», облако или мессенджер.</p>
+      <button type="button" id="exportZipBtn" class="btn secondary block">Полная копия с аудио (.zip)</button>
+      <button type="button" id="importZipBtn" class="btn secondary block">Импортировать полную копию (.zip)</button>
+      <input type="file" id="importZipInput" accept=".zip,application/zip" hidden>
+      <p class="hint-text">JSON — быстрая копия слов, настроек, истории повторений и спорта без аудиофайлов. ZIP — полная копия вместе с записанным и загруженным аудио. На телефоне откроется системное меню «Поделиться», и файл можно сохранить в «Файлы», облако или мессенджер.</p>
     </div>
 
     <h2>Оформление</h2>
@@ -240,7 +329,7 @@
       <button type="button" id="installBtn" class="btn secondary block" hidden>Установить на устройство</button>
       <p class="muted small-text">Работает офлайн. Данные хранятся только на этом устройстве — делайте резервные копии.</p>
       <p class="muted small-text">На iPhone установка: «Поделиться» → «На экран „Домой“».</p>
-      <p class="muted small-text">Версия 2.4 · озвучивание слов и режим аудирования</p>
+      <p class="muted small-text">Версия 2.5 · аудио для карточек и спорт с привычками</p>
     </div>
   </section>
 </main>
@@ -249,7 +338,7 @@
   <button type="button" data-tab="study" class="active"><span class="tab-icon" aria-hidden="true">▣</span><span>Учить</span></button>
   <button type="button" data-tab="cards"><span class="tab-icon" aria-hidden="true">☰</span><span>Слова</span></button>
   <button type="button" data-action="add" class="tab-add"><span class="tab-icon" aria-hidden="true">＋</span><span>Добавить</span></button>
-  <button type="button" data-tab="settings"><span class="tab-icon" aria-hidden="true">⚙</span><span>Ещё</span></button>
+  <button type="button" data-tab="settings"><span class="tab-icon" aria-hidden="true">⚙</span><span>Ещё</span><span class="tab-dot" id="settingsTabDot" hidden aria-hidden="true"></span></button>
 </nav>
 
 <dialog id="wordDialog" class="sheet">
@@ -270,6 +359,25 @@
     <label class="field">Пример
       <textarea id="fExample" rows="2" placeholder="She remained resilient through hard times."></textarea>
     </label>
+    <div class="audio-block" id="audioBlock">
+      <div class="audio-head">
+        <strong>Озвучка / Аудио</strong>
+        <span id="audioStatus" class="audio-status muted">Синтез речи</span>
+      </div>
+      <div class="audio-controls">
+        <button type="button" id="audioRecordBtn" class="btn small secondary">● Записать</button>
+        <button type="button" id="audioStopBtn" class="btn small danger" hidden>■ Остановить</button>
+        <button type="button" id="audioPreviewBtn" class="btn small secondary" hidden>▶ Прослушать</button>
+        <button type="button" id="audioDeleteBtn" class="btn small ghost" hidden>Удалить</button>
+        <label class="btn small secondary file-btn" id="audioUploadLabel">Загрузить файл<input type="file" id="audioFileInput" accept="audio/*" hidden></label>
+      </div>
+      <p id="audioMeta" class="hint-text"></p>
+      <div id="audioTrim" class="audio-trim" hidden>
+        <label class="audio-trim-field">Начало, с<input type="number" id="audioTrimStart" min="0" step="0.1" inputmode="decimal"></label>
+        <label class="audio-trim-field">Конец, с<input type="number" id="audioTrimEnd" min="0.1" step="0.1" inputmode="decimal"></label>
+      </div>
+      <p id="audioError" class="form-error" role="alert"></p>
+    </div>
     <p id="wordFormError" class="form-error" role="alert"></p>
     <div class="dialog-actions">
       <button type="button" class="btn ghost" data-close-dialog>Отмена</button>
@@ -300,9 +408,26 @@
   </div>
 </dialog>
 
+<dialog id="sportMoveDialog" class="sheet small">
+  <div class="dialog-head">
+    <h2 id="sportMoveTitle">Перенести тренировку</h2>
+    <button type="button" class="close-btn" id="sportMoveClose" aria-label="Закрыть">✕</button>
+  </div>
+  <p id="sportMoveInfo" class="muted small-text"></p>
+  <label class="field">Новая дата
+    <input type="date" id="sportMoveDate">
+  </label>
+  <p id="sportMoveError" class="form-error" role="alert"></p>
+  <div class="dialog-actions">
+    <button type="button" class="btn ghost" id="sportMoveCancel">Отмена</button>
+    <button type="button" class="btn primary" id="sportMoveConfirm">Перенести</button>
+  </div>
+</dialog>
+
 <div id="toastHost" class="toast-host" aria-live="polite" aria-atomic="true"></div>
 
 <noscript><p class="noscript">Для работы приложения нужен JavaScript.</p></noscript>
-<script src="./app.js?v=2.4"></script>
+<script src="./backup-zip.js?v=2.5"></script>
+<script src="./app.js?v=2.5"></script>
 </body>
 </html>

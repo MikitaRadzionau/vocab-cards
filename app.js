@@ -13,6 +13,37 @@ const SPEECH_RATE = 0.95;
 const ACTIVITY_DB = 'vocab-cards-activity';
 const ACTIVITY_STORE = 'activity';
 const ACTIVITY_DB_VERSION = 1;
+const MEDIA_DB = 'vocab-cards-media';
+const MEDIA_STORE = 'audio';
+const MEDIA_DB_VERSION = 1;
+const SPORT_KEY = 'cards-sport-v1';
+const SPORT_VERSION = 1;
+const AUDIO_MAX_SECONDS = 15;
+const AUDIO_MAX_BYTES = 2 * 1024 * 1024;
+const AUDIO_MIN_TRIM = 0.2;
+const AUDIO_MIME_TYPES = [
+  'audio/webm;codecs=opus',
+  'audio/webm',
+  'audio/mp4;codecs=mp4a.40.2',
+  'audio/mp4',
+  'audio/ogg;codecs=opus'
+];
+const PLANK_SECONDS = 60;
+const DEFAULT_PLANK_TIME = '08:00';
+const DEFAULT_WORKOUT_TIME = '18:00';
+const SPORT_HISTORY_BASELINE = '1970-01-01';
+const SPORT_WEEKDAYS_SHORT = ['Пн', 'Вт', 'Ср', 'Чт', 'Пт', 'Сб', 'Вс'];
+const SPORT_WEEKDAYS_LONG = ['Понедельник', 'Вторник', 'Среда', 'Четверг', 'Пятница', 'Суббота', 'Воскресенье'];
+const ICS_WEEKDAYS = ['MO', 'TU', 'WE', 'TH', 'FR', 'SA', 'SU'];
+const SPORT_DEFAULT_SCHEDULE = [
+  { kind: 'workout', title: 'Спина, плечи и осанка', time: DEFAULT_WORKOUT_TIME },
+  { kind: 'rest', title: 'Отдых', time: DEFAULT_WORKOUT_TIME },
+  { kind: 'workout', title: 'Грудь, трицепс, плечи, пресс', time: DEFAULT_WORKOUT_TIME },
+  { kind: 'rest', title: 'Отдых', time: DEFAULT_WORKOUT_TIME },
+  { kind: 'workout', title: 'Ноги и ягодицы', time: DEFAULT_WORKOUT_TIME },
+  { kind: 'workout', title: 'Растяжка / йога', time: DEFAULT_WORKOUT_TIME },
+  { kind: 'rest', title: 'Отдых', time: DEFAULT_WORKOUT_TIME }
+];
 const HARD_INTERVAL_CAP = 7;
 const DIFFICULT_EF = 2.1;
 const LEARNED_MIN_INTERVAL = 7;
@@ -41,11 +72,34 @@ let isFlipped = false;
 let sessionRated = 0;
 let speechVoices = [];
 let preferredVoice = null;
-let speechUnlocked = false;
+let playbackUnlocked = false;
 let autoSpokenForCard = false;
 let listeningChecked = false;
 let listeningCorrect = false;
+let audioCardIds = new Set();
+let mediaDb = null;
+let mediaDbPromise = null;
+let audioDraft = null;
+let audioDraftDirty = false;
+let audioDraftRemoved = false;
+let audioDialogToken = 0;
+let audioDialogLoading = false;
+let audioRecordingPending = false;
+let audioOriginalRecord = null;
+let audioRecorder = null;
+let audioRecorderStream = null;
+let audioRecorderChunks = [];
+let audioRecorderStartedAt = 0;
+let audioRecorderTick = null;
+let audioRecorderAutoStop = null;
+let audioPreviewPlaying = false;
+let currentAudioEl = null;
+let currentAudioUrl = null;
+let currentAudioCleanup = null;
+let playToken = 0;
+const audioRecordCache = new Map();
 let editingId = null;
+let newCardId = null;
 let pendingImport = null;
 let confirmAction = null;
 let activeFilter = 'all';
@@ -61,6 +115,22 @@ let calendarYear = todayDate.getFullYear();
 let calendarMonth = todayDate.getMonth();
 let selectedDate = localDateStamp(todayDate);
 let statsPeriod = 'day';
+let sport = createDefaultSportData();
+let moreTab = 'words';
+let sportCalendarYear = todayDate.getFullYear();
+let sportCalendarMonth = todayDate.getMonth();
+let sportSelectedDate = localDateStamp(todayDate);
+let sportMoveContext = null;
+let plankTimerRunning = false;
+let plankTimerRemaining = PLANK_SECONDS;
+let plankTimerEndsAt = 0;
+let plankTimerInterval = null;
+let plankAudioContext = null;
+let scheduleDraft = null;
+let scheduleEditorBuilt = false;
+let scheduleEditorDirty = false;
+let lastAppBadgeCount = -1;
+let savingWord = false;
 
 /* ===== Утилиты ===== */
 function storageGet(key) {
@@ -251,7 +321,7 @@ function loadData() {
   }
   if (!['auto', 'light', 'dark'].includes(meta.theme)) meta.theme = 'auto';
   meta.autoSpeak = meta.autoSpeak === true;
-  meta.trainingMode = (meta.trainingMode === 'listening' && speechSupported) ? 'listening' : 'normal';
+  meta.trainingMode = (meta.trainingMode === 'listening' && (speechSupported || audioCardIds.size > 0)) ? 'listening' : 'normal';
 
   const raw = storageGet(STORE_KEY);
   if (raw !== null) {
@@ -272,7 +342,141 @@ function saveCards() {
 }
 function saveMeta() { storageSet(META_KEY, JSON.stringify(meta)); }
 
-/* ===== Озвучивание (Web Speech API) ===== */
+/* ===== Аудио (IndexedDB) и озвучивание (Web Speech API) ===== */
+function openMediaDb() {
+  if (mediaDb) return Promise.resolve(mediaDb);
+  if (mediaDbPromise) return mediaDbPromise;
+  mediaDbPromise = new Promise((resolve, reject) => {
+    if (!('indexedDB' in window)) {
+      reject(new Error('IndexedDB недоступен'));
+      return;
+    }
+    let request;
+    try {
+      request = indexedDB.open(MEDIA_DB, MEDIA_DB_VERSION);
+    } catch (error) {
+      reject(error);
+      return;
+    }
+    request.onupgradeneeded = () => {
+      const db = request.result;
+      if (!db.objectStoreNames.contains(MEDIA_STORE)) {
+        db.createObjectStore(MEDIA_STORE, { keyPath: 'cardId' });
+      }
+    };
+    request.onsuccess = () => {
+      mediaDb = request.result;
+      resolve(mediaDb);
+    };
+    request.onerror = () => reject(request.error || new Error('Не удалось открыть базу аудио'));
+    request.onblocked = () => reject(new Error('База аудио заблокирована'));
+  }).catch(error => {
+    mediaDbPromise = null;
+    throw error;
+  });
+  return mediaDbPromise;
+}
+
+async function loadAudioIndex() {
+  try {
+    const db = await openMediaDb();
+    const tx = db.transaction(MEDIA_STORE, 'readonly');
+    const done = idbTransactionDone(tx);
+    const keys = await idbRequest(tx.objectStore(MEDIA_STORE).getAllKeys());
+    await done;
+    audioCardIds = new Set(keys.map(key => String(key)));
+  } catch (error) {
+    console.warn('Не удалось загрузить список аудио:', error);
+    audioCardIds = new Set();
+  }
+}
+
+function hasCustomAudio(cardOrId) {
+  const id = cardOrId && typeof cardOrId === 'object' ? cardOrId.id : cardOrId;
+  return id !== null && id !== undefined && audioCardIds.has(String(id));
+}
+
+function canUseAnyAudio() {
+  return speechSupported || audioCardIds.size > 0;
+}
+
+function canPlayCard(card) {
+  return !!card && (speechSupported || hasCustomAudio(card));
+}
+
+async function getAudioRecord(cardId) {
+  const key = String(cardId);
+  if (audioRecordCache.has(key)) return audioRecordCache.get(key);
+  const db = await openMediaDb();
+  const tx = db.transaction(MEDIA_STORE, 'readonly');
+  const done = idbTransactionDone(tx);
+  const record = await idbRequest(tx.objectStore(MEDIA_STORE).get(key));
+  await done;
+  if (record) audioRecordCache.set(key, record);
+  return record || null;
+}
+
+async function putAudioRecord(record) {
+  const key = String(record.cardId);
+  const db = await openMediaDb();
+  const tx = db.transaction(MEDIA_STORE, 'readwrite');
+  const done = idbTransactionDone(tx);
+  tx.objectStore(MEDIA_STORE).put(record);
+  await done;
+  audioRecordCache.set(key, record);
+  audioCardIds.add(key);
+}
+
+async function deleteAudioRecord(cardId) {
+  const key = String(cardId);
+  const db = await openMediaDb();
+  const tx = db.transaction(MEDIA_STORE, 'readwrite');
+  const done = idbTransactionDone(tx);
+  tx.objectStore(MEDIA_STORE).delete(key);
+  await done;
+  audioRecordCache.delete(key);
+  audioCardIds.delete(key);
+}
+
+async function getAllAudioRecords() {
+  const db = await openMediaDb();
+  const tx = db.transaction(MEDIA_STORE, 'readonly');
+  const done = idbTransactionDone(tx);
+  const records = await idbRequest(tx.objectStore(MEDIA_STORE).getAll());
+  await done;
+  return Array.isArray(records) ? records : [];
+}
+
+async function clearAudioRecords() {
+  const db = await openMediaDb();
+  const tx = db.transaction(MEDIA_STORE, 'readwrite');
+  const done = idbTransactionDone(tx);
+  tx.objectStore(MEDIA_STORE).clear();
+  await done;
+  audioCardIds = new Set();
+  audioRecordCache.clear();
+}
+
+async function replaceAudioRecords(records) {
+  const db = await openMediaDb();
+  const tx = db.transaction(MEDIA_STORE, 'readwrite');
+  const done = idbTransactionDone(tx);
+  const store = tx.objectStore(MEDIA_STORE);
+  store.clear();
+  for (const record of records) store.put(record);
+  await done;
+  audioCardIds = new Set(records.map(record => String(record.cardId)));
+  audioRecordCache.clear();
+  for (const record of records) audioRecordCache.set(String(record.cardId), record);
+}
+
+function preloadAudioForCard(card) {
+  if (!card || !hasCustomAudio(card)) return;
+  const key = String(card.id);
+  if (audioRecordCache.has(key)) return;
+  getAudioRecord(key).catch(() => {});
+}
+
 function pickEnglishVoice(voices) {
   let best = null;
   let bestScore = -Infinity;
@@ -340,15 +544,179 @@ function speakWord(text) {
   }
 }
 
-function isListeningMode() {
-  return speechSupported && meta.trainingMode === 'listening';
+function updateAudioPreviewButton() {
+  const button = $('#audioPreviewBtn');
+  if (!button) return;
+  button.textContent = audioPreviewPlaying ? '■ Остановить' : '▶ Прослушать';
 }
 
-function handleSpeechUnlock(event) {
-  if (speechUnlocked) return;
-  speechUnlocked = true;
-  if (!speechSupported) return;
-  refreshSpeechVoices();
+function stopAudioElement() {
+  const cleanup = currentAudioCleanup;
+  currentAudioCleanup = null;
+  if (cleanup) {
+    cleanup();
+    return;
+  }
+  if (currentAudioEl) {
+    try {
+      currentAudioEl.pause();
+      currentAudioEl.removeAttribute('src');
+    } catch { /* ignore */ }
+    currentAudioEl = null;
+  }
+  if (currentAudioUrl) {
+    try { URL.revokeObjectURL(currentAudioUrl); } catch { /* ignore */ }
+    currentAudioUrl = null;
+  }
+  if (audioPreviewPlaying) {
+    audioPreviewPlaying = false;
+    updateAudioPreviewButton();
+  }
+}
+
+function stopPlayback() {
+  playToken += 1;
+  stopSpeaking();
+  stopAudioElement();
+}
+
+function playBlobRange(blob, startMs, endMs, token, isPreview = false) {
+  return new Promise(resolve => {
+    if (!blob || token !== playToken) {
+      resolve(false);
+      return;
+    }
+    let startResolved = false;
+    let finished = false;
+    let el = null;
+    let url = null;
+    let checkTimer = null;
+    let endTimer = null;
+    const resolveStart = value => {
+      if (!startResolved) {
+        startResolved = true;
+        resolve(value);
+      }
+    };
+    const cleanup = () => {
+      if (finished) {
+        resolveStart(false);
+        return;
+      }
+      finished = true;
+      if (checkTimer) clearInterval(checkTimer);
+      if (endTimer) clearTimeout(endTimer);
+      if (el) {
+        el.onended = null;
+        el.onerror = null;
+        try {
+          el.pause();
+          el.removeAttribute('src');
+          el.load();
+        } catch { /* ignore */ }
+      }
+      if (currentAudioEl === el) currentAudioEl = null;
+      if (currentAudioUrl === url) currentAudioUrl = null;
+      if (currentAudioCleanup === cleanup) currentAudioCleanup = null;
+      if (url) {
+        try { URL.revokeObjectURL(url); } catch { /* ignore */ }
+      }
+      audioPreviewPlaying = false;
+      updateAudioPreviewButton();
+      resolveStart(false);
+    };
+    try {
+      url = URL.createObjectURL(blob);
+      el = new Audio();
+      el.preload = 'auto';
+      el.src = url;
+      currentAudioEl = el;
+      currentAudioUrl = url;
+      currentAudioCleanup = cleanup;
+      const startSec = Math.max(0, (Number(startMs) || 0) / 1000);
+      const endSec = Math.max(0, (Number(endMs) || 0) / 1000);
+      const applyStart = () => {
+        if (startSec <= 0) return;
+        try {
+          if (!Number.isFinite(el.duration) || startSec < el.duration) el.currentTime = startSec;
+        } catch { /* ignore */ }
+      };
+      el.addEventListener('loadedmetadata', applyStart);
+      el.addEventListener('ended', cleanup);
+      el.addEventListener('error', cleanup);
+      if (isPreview) {
+        audioPreviewPlaying = true;
+        updateAudioPreviewButton();
+      }
+      checkTimer = setInterval(() => {
+        if (token !== playToken) {
+          cleanup();
+          return;
+        }
+        if (endSec > 0 && el.currentTime >= endSec - 0.03) cleanup();
+      }, 80);
+      const playPromise = el.play();
+      if (!playPromise || typeof playPromise.then !== 'function') {
+        applyStart();
+        resolveStart(true);
+        return;
+      }
+      playPromise.then(() => {
+        if (token !== playToken || finished) {
+          cleanup();
+          return;
+        }
+        applyStart();
+        resolveStart(true);
+        if (endSec > 0) {
+          const durationMs = Math.max(100, (endSec - startSec) * 1000);
+          endTimer = window.setTimeout(() => {
+            if (!finished && token === playToken) cleanup();
+          }, durationMs + 150);
+        }
+      }).catch(() => cleanup());
+    } catch {
+      cleanup();
+    }
+  });
+}
+
+async function playCardAudio(card) {
+  if (!card) return false;
+  stopPlayback();
+  const token = playToken;
+  if (hasCustomAudio(card)) {
+    try {
+      const key = String(card.id);
+      const cached = audioRecordCache.get(key);
+      if (cached && cached.blob) {
+        const played = await playBlobRange(cached.blob, cached.startMs || 0, cached.endMs || 0, token, false);
+        if (played) return true;
+        if (token !== playToken) return false;
+      } else {
+        const record = await getAudioRecord(key);
+        if (token !== playToken) return false;
+        if (record && record.blob) {
+          const played = await playBlobRange(record.blob, record.startMs || 0, record.endMs || 0, token, false);
+          if (played) return true;
+          if (token !== playToken) return false;
+        }
+      }
+    } catch { /* если аудио не проигралось, пробуем синтез речи */ }
+  }
+  if (token !== playToken) return false;
+  return speechSupported ? speakWord(card.front) : false;
+}
+
+function isListeningMode() {
+  return canUseAnyAudio() && meta.trainingMode === 'listening';
+}
+
+function handlePlaybackUnlock(event) {
+  if (playbackUnlocked) return;
+  playbackUnlocked = true;
+  if (!speechSupported && !audioCardIds.size) return;
+  if (speechSupported) refreshSpeechVoices();
 
   const target = event && event.target instanceof Element ? event.target : null;
   const onControl = target ? !!target.closest('button, a, .tabbar') : false;
@@ -356,24 +724,26 @@ function handleSpeechUnlock(event) {
   if (!onControl && current && !autoSpokenForCard) {
     if (isListeningMode() && !listeningChecked) {
       autoSpokenForCard = true;
-      speakWord(current.front);
+      playCardAudio(current);
       return;
     }
     if (!isListeningMode() && meta.autoSpeak && !isFlipped && !inCard) {
       autoSpokenForCard = true;
-      speakWord(current.front);
+      playCardAudio(current);
       return;
     }
   }
 
-  // На iOS Safari и Android Chrome первый вызов синтеза должен прозвучать из жеста пользователя.
-  try {
-    const warm = new SpeechSynthesisUtterance(' ');
-    warm.lang = preferredVoice && preferredVoice.lang ? preferredVoice.lang : 'en-US';
-    warm.volume = 0;
-    warm.rate = 2;
-    window.speechSynthesis.speak(warm);
-  } catch { /* ignore */ }
+  // На iOS Safari и Android Chrome первый вызов воспроизведения должен прозвучать из жеста пользователя.
+  if (speechSupported) {
+    try {
+      const warm = new SpeechSynthesisUtterance(' ');
+      warm.lang = preferredVoice && preferredVoice.lang ? preferredVoice.lang : 'en-US';
+      warm.volume = 0;
+      warm.rate = 2;
+      window.speechSynthesis.speak(warm);
+    } catch { /* ignore */ }
+  }
 }
 
 /* ===== Тема ===== */
@@ -754,6 +1124,10 @@ function refreshDayState() {
   calendarYear = now.getFullYear();
   calendarMonth = now.getMonth();
   selectedDate = todayKey;
+  sportCalendarYear = now.getFullYear();
+  sportCalendarMonth = now.getMonth();
+  sportSelectedDate = todayKey;
+  if (plankTimerRunning) stopPlankTimer(true);
   return true;
 }
 function shiftMonth(delta) {
@@ -1015,58 +1389,63 @@ function updateStudyModeUI() {
 }
 
 function updateTrainingModeUI() {
+  const audioReady = canUseAnyAudio();
+  if (!audioReady && meta.trainingMode === 'listening') {
+    meta.trainingMode = 'normal';
+    saveMeta();
+  }
   $$('[data-training-mode]').forEach(button => {
     const mode = button.dataset.trainingMode;
     const active = meta.trainingMode === mode;
     button.classList.toggle('active', active);
     button.setAttribute('aria-pressed', String(active));
     if (mode === 'listening') {
-      button.disabled = !speechSupported;
-      button.setAttribute('aria-disabled', String(!speechSupported));
-      button.title = speechSupported ? '' : 'Озвучивание недоступно в этом браузере';
+      button.disabled = !audioReady;
+      button.setAttribute('aria-disabled', String(!audioReady));
+      button.title = audioReady ? '' : 'Озвучивание недоступно в этом браузере';
     }
   });
 
   const studySwitch = $('#trainingModeSwitch');
-  if (studySwitch) studySwitch.hidden = !speechSupported;
+  if (studySwitch) studySwitch.hidden = !audioReady;
 
   const toggle = $('#autoSpeakToggle');
   if (toggle) {
-    toggle.checked = !!meta.autoSpeak && speechSupported;
-    toggle.disabled = !speechSupported;
+    toggle.checked = !!meta.autoSpeak && audioReady;
+    toggle.disabled = !audioReady;
   }
   const autoSpeakRow = $('#autoSpeakRow');
-  if (autoSpeakRow) autoSpeakRow.hidden = !speechSupported;
+  if (autoSpeakRow) autoSpeakRow.hidden = !audioReady;
   const unsupportedHint = $('#speechUnsupportedHint');
-  if (unsupportedHint) unsupportedHint.hidden = speechSupported;
+  if (unsupportedHint) unsupportedHint.hidden = audioReady;
   const listeningHint = $('#listeningHint');
-  if (listeningHint) listeningHint.hidden = !speechSupported;
+  if (listeningHint) listeningHint.hidden = !audioReady;
 
   const frontSpeak = $('#speakFrontBtn');
   const backSpeak = $('#speakBackBtn');
-  if (frontSpeak) frontSpeak.hidden = !speechSupported || isListeningMode();
-  if (backSpeak) backSpeak.hidden = !speechSupported;
+  const playable = canPlayCard(current);
+  if (frontSpeak) frontSpeak.hidden = !playable || isListeningMode();
+  if (backSpeak) backSpeak.hidden = !playable;
 }
 
 function setTrainingMode(mode) {
-  const next = (mode === 'listening' && speechSupported) ? 'listening' : 'normal';
+  const next = (mode === 'listening' && canUseAnyAudio()) ? 'listening' : 'normal';
   if (meta.trainingMode === next) {
     updateTrainingModeUI();
     return;
   }
   meta.trainingMode = next;
   saveMeta();
-  if (isListeningMode()) stopSpeaking();
+  stopPlayback();
   updateTrainingModeUI();
   if (!$('#view-study').hidden) startStudy(studyMode);
-  else stopSpeaking();
 }
 
 function setAutoSpeak(enabled) {
-  const next = !!enabled && speechSupported;
+  const next = !!enabled && canUseAnyAudio();
   meta.autoSpeak = next;
   saveMeta();
-  if (!next) stopSpeaking();
+  if (!next) stopPlayback();
   updateTrainingModeUI();
 }
 
@@ -1121,7 +1500,7 @@ function updateFaceAria(flipped) {
 }
 
 function nextCard() {
-  stopSpeaking();
+  stopPlayback();
   current = queue.shift() || null;
   isFlipped = false;
   listeningChecked = false;
@@ -1189,7 +1568,9 @@ function nextCard() {
     listenInput.classList.remove('invalid');
   }
   if (listenHint) {
-    listenHint.textContent = '';
+    listenHint.textContent = listening && !canPlayCard(current)
+      ? 'У этой карточки нет своего аудио, а синтез речи недоступен в браузере'
+      : '';
     listenHint.classList.remove('error');
   }
   if (backFrontWord) {
@@ -1219,18 +1600,19 @@ function nextCard() {
   if (frontFace) frontFace.scrollTop = 0;
   if (backFace) backFace.scrollTop = 0;
 
+  preloadAudioForCard(current);
   updateTrainingModeUI();
   counter.textContent = `Осталось: ${queue.length + 1}${sessionRated ? ` · оценено: ${sessionRated}` : ''}`;
 
-  if (speechSupported) {
+  if (canPlayCard(current)) {
     if (listening) {
-      if (speechUnlocked) {
+      if (playbackUnlocked) {
         autoSpokenForCard = true;
-        speakWord(current.front);
+        playCardAudio(current);
       }
-    } else if (meta.autoSpeak && speechUnlocked) {
+    } else if (meta.autoSpeak && playbackUnlocked) {
       autoSpokenForCard = true;
-      speakWord(current.front);
+      playCardAudio(current);
     }
   }
 }
@@ -1244,9 +1626,9 @@ function flipCard() {
   card.setAttribute('aria-label', cardAriaLabel(current, isFlipped, false));
   $('#answers').hidden = !isFlipped;
   updateFaceAria(isFlipped);
-  if (isFlipped && meta.autoSpeak && speechSupported) {
+  if (isFlipped && meta.autoSpeak && canPlayCard(current)) {
     autoSpokenForCard = true;
-    speakWord(current.front);
+    playCardAudio(current);
   }
 }
 
@@ -1413,6 +1795,13 @@ function createWordRow(card) {
     difficultChip.textContent = 'Сложное';
     meta.appendChild(difficultChip);
   }
+  if (hasCustomAudio(card)) {
+    const audioChip = document.createElement('span');
+    audioChip.className = 'chip audio';
+    audioChip.textContent = 'Своё аудио';
+    audioChip.title = 'У карточки есть записанное или загруженное аудио';
+    meta.appendChild(audioChip);
+  }
   meta.append(schedule);
 
   textWrap.append(title, translation, meta);
@@ -1524,6 +1913,22 @@ function updateAll() {
   updateBackupBanner();
   applyTheme();
   renderStreak();
+  renderSport();
+}
+
+function setMoreTab(tab) {
+  moreTab = tab === 'sport' ? 'sport' : 'words';
+  $$('#moreTabs [data-more-tab]').forEach(button => {
+    const active = button.dataset.moreTab === moreTab;
+    button.classList.toggle('active', active);
+    button.setAttribute('aria-pressed', String(active));
+  });
+  const wordsHost = $('#moreWords');
+  const sportHost = $('#moreSport');
+  if (wordsHost) wordsHost.hidden = moreTab !== 'words';
+  if (sportHost) sportHost.hidden = moreTab !== 'sport';
+  if (moreTab === 'sport') renderSport();
+  else renderStreak();
 }
 
 /* ===== Вкладки ===== */
@@ -1531,7 +1936,7 @@ function showTab(name, options = {}) {
   const known = ['study', 'cards', 'settings'];
   if (!known.includes(name)) name = 'study';
   refreshDayState();
-  stopSpeaking();
+  stopPlayback();
 
   $$('.tabbar [data-tab]').forEach(button => {
     const active = button.dataset.tab === name;
@@ -1549,6 +1954,8 @@ function showTab(name, options = {}) {
   if (name === 'settings') {
     renderSettings();
     renderStreak();
+    renderSport();
+    if (options.moreTab) setMoreTab(options.moreTab);
   }
   window.scrollTo({ top: 0, behavior: 'auto' });
 }
@@ -1590,11 +1997,439 @@ function refreshCurrentCardText() {
   $('#card').setAttribute('aria-label', cardAriaLabel(current, isFlipped));
 }
 
-function openWordDialog(card = null) {
+function formatAudioSeconds(seconds) {
+  return `${Math.max(0, Number(seconds) || 0).toFixed(1).replace('.', ',')} с`;
+}
+function formatFileSize(bytes) {
+  const value = Math.max(0, Number(bytes) || 0);
+  if (value < 1024) return `${value} Б`;
+  return `${(value / 1024).toFixed(0)} КБ`;
+}
+function setAudioError(message) {
+  const el = $('#audioError');
+  if (el) el.textContent = message || '';
+}
+function canRecordAudio() {
+  return !!(navigator.mediaDevices && typeof navigator.mediaDevices.getUserMedia === 'function'
+    && typeof MediaRecorder !== 'undefined');
+}
+function chooseAudioRecorderMime() {
+  if (typeof MediaRecorder === 'undefined') return '';
+  if (typeof MediaRecorder.isTypeSupported !== 'function') return '';
+  for (const mime of AUDIO_MIME_TYPES) {
+    try {
+      if (MediaRecorder.isTypeSupported(mime)) return mime;
+    } catch { /* ignore */ }
+  }
+  return '';
+}
+function mediaErrorMessage(error) {
+  const name = error && error.name ? error.name : '';
+  if (name === 'NotAllowedError' || name === 'SecurityError') return 'Нет доступа к микрофону. Разрешите запись в настройках браузера.';
+  if (name === 'NotFoundError' || name === 'DevicesNotFoundError') return 'Микрофон не найден.';
+  if (name === 'NotReadableError') return 'Микрофон занят другим приложением.';
+  return 'Не удалось начать запись с микрофона.';
+}
+function getBlobDuration(blob) {
+  return new Promise((resolve, reject) => {
+    const url = URL.createObjectURL(blob);
+    const audio = new Audio();
+    let done = false;
+    const finish = (ok, value) => {
+      if (done) return;
+      done = true;
+      window.clearTimeout(timer);
+      audio.onloadedmetadata = null;
+      audio.onerror = null;
+      try {
+        audio.removeAttribute('src');
+        audio.load();
+      } catch { /* ignore */ }
+      try { URL.revokeObjectURL(url); } catch { /* ignore */ }
+      if (ok) resolve(value);
+      else reject(value || new Error('duration'));
+    };
+    const timer = window.setTimeout(() => finish(false), 5000);
+    audio.preload = 'metadata';
+    audio.onloadedmetadata = () => {
+      const duration = Number(audio.duration);
+      if (Number.isFinite(duration) && duration > 0) finish(true, duration);
+      else finish(false);
+    };
+    audio.onerror = () => finish(false);
+    audio.src = url;
+  });
+}
+function populateAudioTrimInputs() {
+  const wrap = $('#audioTrim');
+  const start = $('#audioTrimStart');
+  const end = $('#audioTrimEnd');
+  if (!wrap || !start || !end) return;
+  if (!audioDraft || !(audioDraft.duration > AUDIO_MIN_TRIM)) {
+    wrap.hidden = true;
+    return;
+  }
+  wrap.hidden = false;
+  const duration = audioDraft.duration;
+  start.min = '0';
+  start.max = String(Math.max(0, duration - AUDIO_MIN_TRIM).toFixed(1));
+  start.value = ((audioDraft.startMs || 0) / 1000).toFixed(1);
+  end.min = String(AUDIO_MIN_TRIM.toFixed(1));
+  end.max = duration.toFixed(1);
+  end.value = ((audioDraft.endMs || duration * 1000) / 1000).toFixed(1);
+}
+function renderAudioDialogUI() {
+  const recordBtn = $('#audioRecordBtn');
+  const stopBtn = $('#audioStopBtn');
+  const previewBtn = $('#audioPreviewBtn');
+  const deleteBtn = $('#audioDeleteBtn');
+  const uploadLabel = $('#audioUploadLabel');
+  const fileInput = $('#audioFileInput');
+  const status = $('#audioStatus');
+  const meta = $('#audioMeta');
+  const trim = $('#audioTrim');
+  const recordingActive = !!(audioRecorder && audioRecorder.state !== 'inactive');
+  const busy = audioDialogLoading || audioRecordingPending;
+  const hasAudio = !!audioDraft && !audioDraftRemoved;
+  const recordAvailable = canRecordAudio();
+
+  if (recordBtn) {
+    recordBtn.hidden = !recordAvailable || recordingActive || audioRecordingPending;
+    recordBtn.disabled = busy || recordingActive;
+    recordBtn.textContent = hasAudio ? '● Перезаписать' : '● Записать';
+  }
+  if (stopBtn) stopBtn.hidden = !recordingActive;
+  if (previewBtn) {
+    previewBtn.hidden = busy || recordingActive || !hasAudio;
+    previewBtn.disabled = busy || recordingActive;
+    previewBtn.textContent = audioPreviewPlaying ? '■ Остановить' : '▶ Прослушать';
+  }
+  if (deleteBtn) {
+    deleteBtn.hidden = busy || recordingActive || !hasAudio;
+    deleteBtn.disabled = busy || recordingActive;
+  }
+  if (uploadLabel) uploadLabel.classList.toggle('disabled', busy || recordingActive);
+  if (fileInput) fileInput.disabled = busy || recordingActive;
+
+  if (status) {
+    if (audioDialogLoading) status.textContent = 'Загрузка…';
+    else if (audioRecordingPending) status.textContent = 'Запрос микрофона…';
+    else if (recordingActive) status.textContent = 'Идёт запись…';
+    else if (hasAudio) status.textContent = 'Своё аудио';
+    else status.textContent = speechSupported ? 'Синтез речи' : 'Нет аудио';
+  }
+  if (meta) {
+    if (audioRecordingPending) {
+      meta.textContent = 'Разрешите доступ к микрофону в браузере.';
+    } else if (recordingActive) {
+      const elapsed = Math.min(AUDIO_MAX_SECONDS, Math.max(0, (Date.now() - audioRecorderStartedAt) / 1000));
+      meta.textContent = `Запись… ${elapsed.toFixed(1).replace('.', ',')} / ${AUDIO_MAX_SECONDS} с`;
+    } else if (hasAudio) {
+      const duration = audioDraft.duration || 0;
+      const start = (audioDraft.startMs || 0) / 1000;
+      const end = (audioDraft.endMs || duration * 1000) / 1000;
+      let text = `Длительность: ${formatAudioSeconds(duration)} · ${formatFileSize(audioDraft.blob.size)}`;
+      if (start > 0.05 || end < duration - 0.05) text += ` · фрагмент ${start.toFixed(1).replace('.', ',')}–${end.toFixed(1).replace('.', ',')} с`;
+      text += `. Лимит: ${AUDIO_MAX_SECONDS} с / 2 МБ.`;
+      meta.textContent = text;
+    } else {
+      meta.textContent = speechSupported
+        ? `Можно записать с микрофона или загрузить файл до ${AUDIO_MAX_SECONDS} с и 2 МБ. Без своего аудио используется синтез речи.`
+        : `Можно записать с микрофона или загрузить файл до ${AUDIO_MAX_SECONDS} с и 2 МБ.`;
+      if (!recordAvailable) meta.textContent += ' Запись с микрофона в этом браузере недоступна.';
+    }
+  }
+  if (trim) trim.hidden = busy || recordingActive || !hasAudio || !(audioDraft.duration > AUDIO_MIN_TRIM);
+}
+
+function cleanupRecorderState() {
+  if (audioRecorderTick) {
+    clearInterval(audioRecorderTick);
+    audioRecorderTick = null;
+  }
+  if (audioRecorderAutoStop) {
+    clearTimeout(audioRecorderAutoStop);
+    audioRecorderAutoStop = null;
+  }
+  if (audioRecorderStream) {
+    try { audioRecorderStream.getTracks().forEach(track => track.stop()); } catch { /* ignore */ }
+    audioRecorderStream = null;
+  }
+  audioRecorder = null;
+  audioRecorderChunks = [];
+  audioRecorderStartedAt = 0;
+  audioRecordingPending = false;
+}
+function abortAudioRecorder() {
+  const recorder = audioRecorder;
+  if (recorder) {
+    try {
+      if (recorder.state !== 'inactive') recorder.stop();
+    } catch { /* ignore */ }
+  }
+  cleanupRecorderState();
+}
+function stopAudioRecording() {
+  if (!audioRecorder) return;
+  if (audioRecorderAutoStop) {
+    clearTimeout(audioRecorderAutoStop);
+    audioRecorderAutoStop = null;
+  }
+  try {
+    if (audioRecorder.state !== 'inactive') audioRecorder.stop();
+  } catch { /* ignore */ }
+}
+function updateAudioRecordingUI() {
+  if (!audioRecorder) return;
+  renderAudioDialogUI();
+}
+async function startAudioRecording() {
+  if (audioDialogLoading || audioRecordingPending || (audioRecorder && audioRecorder.state !== 'inactive')) return;
+  if (!canRecordAudio()) {
+    setAudioError('Запись с микрофона недоступна в этом браузере');
+    renderAudioDialogUI();
+    return;
+  }
+  setAudioError('');
+  stopPlayback();
+  const token = audioDialogToken;
+  audioRecordingPending = true;
+  renderAudioDialogUI();
+  let stream;
+  try {
+    stream = await navigator.mediaDevices.getUserMedia({ audio: true });
+  } catch (error) {
+    if (token === audioDialogToken) {
+      audioRecordingPending = false;
+      setAudioError(mediaErrorMessage(error));
+      renderAudioDialogUI();
+    }
+    return;
+  }
+  if (token !== audioDialogToken) {
+    try { stream.getTracks().forEach(track => track.stop()); } catch { /* ignore */ }
+    return;
+  }
+  audioRecordingPending = false;
+  try {
+    const mime = chooseAudioRecorderMime();
+    const recorder = mime ? new MediaRecorder(stream, { mimeType: mime }) : new MediaRecorder(stream);
+    audioRecorderStream = stream;
+    audioRecorder = recorder;
+    audioRecorderChunks = [];
+    audioRecorderStartedAt = Date.now();
+    recorder.addEventListener('dataavailable', event => {
+      if (event.data && event.data.size) audioRecorderChunks.push(event.data);
+    });
+    recorder.addEventListener('error', () => {
+      setAudioError('Ошибка записи с микрофона');
+      stopAudioRecording();
+    });
+    recorder.addEventListener('stop', () => {
+      const elapsed = Math.round(Math.min(AUDIO_MAX_SECONDS, Math.max(0, (Date.now() - audioRecorderStartedAt) / 1000)) * 100) / 100;
+      const chunks = audioRecorderChunks.slice();
+      const type = recorder.mimeType || mime || 'audio/webm';
+      cleanupRecorderState();
+      if (token !== audioDialogToken) return;
+      setAudioError('');
+      const blob = new Blob(chunks, { type });
+      if (!blob.size) {
+        setAudioError('Не удалось сохранить запись — попробуйте ещё раз');
+        renderAudioDialogUI();
+        return;
+      }
+      if (blob.size > AUDIO_MAX_BYTES) {
+        setAudioError('Запись получилась больше 2 МБ — попробуйте короче');
+        renderAudioDialogUI();
+        return;
+      }
+      if (elapsed < 0.2) {
+        setAudioError('Слишком короткая запись');
+        renderAudioDialogUI();
+        return;
+      }
+      audioDraft = {
+        blob,
+        mime: blob.type || 'audio/webm',
+        duration: elapsed,
+        startMs: 0,
+        endMs: Math.round(elapsed * 1000),
+        source: 'record',
+        fileName: '',
+        updatedAt: Date.now()
+      };
+      audioDraftDirty = true;
+      audioDraftRemoved = false;
+      audioPreviewPlaying = false;
+      populateAudioTrimInputs();
+      renderAudioDialogUI();
+    });
+    recorder.start();
+    audioRecorderTick = setInterval(updateAudioRecordingUI, 150);
+    audioRecorderAutoStop = setTimeout(() => stopAudioRecording(), AUDIO_MAX_SECONDS * 1000);
+    renderAudioDialogUI();
+  } catch (error) {
+    cleanupRecorderState();
+    try { stream.getTracks().forEach(track => track.stop()); } catch { /* ignore */ }
+    if (token === audioDialogToken) {
+      setAudioError('Не удалось начать запись с микрофона');
+      renderAudioDialogUI();
+    }
+  }
+}
+async function handleAudioFileSelected(file) {
+  if (!file) return;
+  setAudioError('');
+  stopPlayback();
+  const looksAudio = (file.type && file.type.startsWith('audio/'))
+    || /\.(mp3|wav|m4a|aac|ogg|oga|opus|webm|flac|mp4)$/i.test(file.name || '');
+  if (!looksAudio) {
+    setAudioError('Выберите аудиофайл');
+    return;
+  }
+  if (!file.size) {
+    setAudioError('Файл пустой');
+    return;
+  }
+  if (file.size > AUDIO_MAX_BYTES) {
+    setAudioError('Файл больше 2 МБ — выберите более короткий фрагмент');
+    return;
+  }
+  const token = audioDialogToken;
+  audioDialogLoading = true;
+  renderAudioDialogUI();
+  let duration;
+  try {
+    duration = await getBlobDuration(file);
+  } catch {
+    if (token !== audioDialogToken) return;
+    audioDialogLoading = false;
+    setAudioError('Не удалось прочитать аудиофайл');
+    renderAudioDialogUI();
+    return;
+  }
+  if (token !== audioDialogToken) return;
+  audioDialogLoading = false;
+  if (!Number.isFinite(duration) || duration <= 0.05) {
+    setAudioError('Не удалось определить длительность аудио');
+    renderAudioDialogUI();
+    return;
+  }
+  if (duration > AUDIO_MAX_SECONDS + 0.05) {
+    setAudioError(`Файл длится ${formatAudioSeconds(duration)} — максимум ${AUDIO_MAX_SECONDS} с. Выберите фрагмент короче.`);
+    renderAudioDialogUI();
+    return;
+  }
+  const rounded = Math.round(duration * 100) / 100;
+  audioDraft = {
+    blob: file,
+    mime: file.type || 'audio/mpeg',
+    duration: rounded,
+    startMs: 0,
+    endMs: Math.round(rounded * 1000),
+    source: 'file',
+    fileName: file.name || '',
+    updatedAt: Date.now()
+  };
+  audioDraftDirty = true;
+  audioDraftRemoved = false;
+  audioPreviewPlaying = false;
+  populateAudioTrimInputs();
+  renderAudioDialogUI();
+}
+function updateAudioTrimFromInputs() {
+  if (!audioDraft) return;
+  const startInput = $('#audioTrimStart');
+  const endInput = $('#audioTrimEnd');
+  if (!startInput || !endInput) return;
+  const duration = Math.max(0.1, audioDraft.duration || 0);
+  let start = Number(startInput.value);
+  let end = Number(endInput.value);
+  if (!Number.isFinite(start)) start = 0;
+  if (!Number.isFinite(end)) end = duration;
+  start = clamp(start, 0, Math.max(0, duration - AUDIO_MIN_TRIM));
+  end = clamp(end, start + AUDIO_MIN_TRIM, duration);
+  const startMs = Math.round(start * 1000);
+  const endMs = Math.round(end * 1000);
+  startInput.value = start.toFixed(1);
+  endInput.value = end.toFixed(1);
+  if (startMs === Math.round(asNumber(audioDraft.startMs)) && endMs === Math.round(asNumber(audioDraft.endMs))) return;
+  audioDraft.startMs = startMs;
+  audioDraft.endMs = endMs;
+  audioDraftDirty = true;
+  audioDraftRemoved = false;
+  setAudioError('');
+  if (audioPreviewPlaying) stopPlayback();
+  renderAudioDialogUI();
+}
+async function previewAudioDraft() {
+  if (!audioDraft) return;
+  if (audioPreviewPlaying) {
+    stopPlayback();
+    renderAudioDialogUI();
+    return;
+  }
+  setAudioError('');
+  stopPlayback();
+  const token = playToken;
+  const started = await playBlobRange(audioDraft.blob, audioDraft.startMs || 0, audioDraft.endMs || 0, token, true);
+  if (!started && token === playToken) setAudioError('Не удалось воспроизвести аудио');
+  renderAudioDialogUI();
+}
+function deleteAudioDraft() {
+  if (!audioDraft && !audioOriginalRecord) return;
+  stopPlayback();
+  audioDraft = null;
+  audioPreviewPlaying = false;
+  if (audioOriginalRecord) {
+    audioDraftDirty = true;
+    audioDraftRemoved = true;
+  } else {
+    audioDraftDirty = false;
+    audioDraftRemoved = false;
+  }
+  setAudioError('');
+  const trim = $('#audioTrim');
+  if (trim) trim.hidden = true;
+  renderAudioDialogUI();
+}
+function cleanupAudioDialog() {
+  audioDialogToken += 1;
+  stopPlayback();
+  abortAudioRecorder();
+  audioDraft = null;
+  audioDraftDirty = false;
+  audioDraftRemoved = false;
+  audioOriginalRecord = null;
+  audioDialogLoading = false;
+  audioPreviewPlaying = false;
+  audioRecordingPending = false;
+  setAudioError('');
+  const fileInput = $('#audioFileInput');
+  if (fileInput) fileInput.value = '';
+  const trim = $('#audioTrim');
+  if (trim) trim.hidden = true;
+}
+async function deleteAudioForCard(cardId) {
+  stopPlayback();
+  try {
+    await deleteAudioRecord(String(cardId));
+  } catch (error) {
+    console.warn('Не удалось удалить аудио карточки:', error);
+    toast('Не удалось удалить аудио карточки', 'error', 3500);
+    return;
+  }
+  if (current && String(current.id) === String(cardId)) updateTrainingModeUI();
+}
+
+async function openWordDialog(card = null) {
   const dialog = $('#wordDialog');
   if (!dialog) return;
-  stopSpeaking();
+  cleanupAudioDialog();
+  stopPlayback();
+  const token = audioDialogToken;
   editingId = card ? String(card.id) : null;
+  newCardId = card ? null : uid();
   $('#wordDialogTitle').textContent = card ? 'Редактировать карточку' : 'Новая карточка';
   $('#fFront').value = card ? card.front : '';
   $('#fBack').value = card ? card.back : '';
@@ -1604,72 +2439,161 @@ function openWordDialog(card = null) {
   if (dialog.open) dialog.close();
   dialog.showModal();
   window.setTimeout(() => $('#fFront')?.focus(), 60);
-}
-
-function saveWordFromForm() {
-  const front = $('#fFront').value.trim().replace(/\s+/g, ' ');
-  const back = $('#fBack').value.trim().replace(/\s+/g, ' ');
-  const transcription = $('#fTranscription').value.trim();
-  const example = $('#fExample').value.trim();
-  const error = $('#wordFormError');
-
-  if (!front || !back) {
-    error.textContent = 'Заполните слово и перевод';
+  if (!card) {
+    populateAudioTrimInputs();
+    renderAudioDialogUI();
     return;
   }
 
-  const now = Date.now();
-  if (editingId) {
-    const card = cards.find(item => String(item.id) === editingId);
-    if (!card) {
-      $('#wordDialog').close();
+  audioDialogLoading = true;
+  renderAudioDialogUI();
+  try {
+    const record = await getAudioRecord(editingId);
+    if (token !== audioDialogToken) return;
+    audioOriginalRecord = record || null;
+    if (record && record.blob) {
+      const duration = Math.max(0.1, asNumber(record.duration) || 0);
+      audioDraft = {
+        blob: record.blob,
+        mime: record.mime || record.blob.type || 'audio/webm',
+        duration,
+        startMs: clamp(asNumber(record.startMs), 0, Math.max(0, duration * 1000 - 100)),
+        endMs: clamp(asNumber(record.endMs) || duration * 1000, 100, duration * 1000),
+        source: record.source === 'record' ? 'record' : 'file',
+        fileName: record.fileName || '',
+        updatedAt: asNumber(record.updatedAt)
+      };
+      if (audioDraft.endMs <= audioDraft.startMs) {
+        audioDraft.startMs = 0;
+        audioDraft.endMs = Math.round(duration * 1000);
+      }
+    }
+  } catch {
+    if (token === audioDialogToken) setAudioError('Не удалось загрузить сохранённое аудио');
+  }
+  if (token !== audioDialogToken) return;
+  audioDialogLoading = false;
+  populateAudioTrimInputs();
+  renderAudioDialogUI();
+}
+
+async function saveWordFromForm() {
+  if (savingWord) return;
+  savingWord = true;
+  try {
+    const front = $('#fFront').value.trim().replace(/\s+/g, ' ');
+    const back = $('#fBack').value.trim().replace(/\s+/g, ' ');
+    const transcription = $('#fTranscription').value.trim();
+    const example = $('#fExample').value.trim();
+    const error = $('#wordFormError');
+
+    if (audioDialogLoading) {
+      error.textContent = 'Дождитесь загрузки аудио';
       return;
     }
-    card.front = front;
-    card.back = back;
-    card.transcription = transcription;
-    card.example = example;
-    card.updatedAt = now;
-    saveCards();
-    if (current && String(current.id) === editingId) refreshCurrentCardText();
-    toast('Карточка обновлена', 'success');
-  } else {
-    const card = {
-      id: uid(),
-      front,
-      back,
-      transcription,
-      example,
-      interval: 0,
-      repetition: 0,
-      easeFactor: 2.5,
-      nextReviewDate: 0,
-      createdAt: now,
-      updatedAt: now,
-      lastReviewedAt: 0,
-      firstReviewedAt: 0,
-      lapses: 0,
-      lastRating: '',
-      learnedAt: 0
-    };
-    cards.push(card);
-    saveCards();
-    toast(`Добавлено: ${front}`, 'success');
-    if (!$('#view-study').hidden) {
-      if (!current) startStudy(studyMode);
-      else queue.push(card);
+    if (audioRecordingPending || (audioRecorder && audioRecorder.state !== 'inactive')) {
+      error.textContent = 'Остановите запись перед сохранением';
+      return;
     }
-  }
+    if (!front || !back) {
+      error.textContent = 'Заполните слово и перевод';
+      return;
+    }
 
-  $('#wordDialog').close();
-  updateAll();
+    const targetId = editingId || newCardId || uid();
+    let audioChanged = false;
+    if (audioDraftDirty || audioDraftRemoved) {
+      try {
+        if (audioDraftRemoved || !audioDraft) {
+          await deleteAudioRecord(targetId);
+        } else {
+          const duration = Math.max(0.1, asNumber(audioDraft.duration));
+          let startMs = clamp(asNumber(audioDraft.startMs), 0, Math.max(0, duration * 1000 - 100));
+          let endMs = asNumber(audioDraft.endMs) || duration * 1000;
+          if (endMs <= startMs) endMs = duration * 1000;
+          endMs = clamp(endMs, startMs + 100, duration * 1000);
+          await putAudioRecord({
+            cardId: String(targetId),
+            blob: audioDraft.blob,
+            mime: audioDraft.mime || audioDraft.blob.type || 'audio/webm',
+            size: audioDraft.blob.size,
+            duration,
+            startMs: Math.round(startMs),
+            endMs: Math.round(endMs),
+            source: audioDraft.source === 'record' ? 'record' : 'file',
+            fileName: audioDraft.fileName || '',
+            updatedAt: Date.now()
+          });
+        }
+        audioChanged = true;
+      } catch (audioError) {
+        console.warn('Не удалось сохранить аудио:', audioError);
+        setAudioError('Не удалось сохранить аудио на устройстве');
+        return;
+      }
+      audioDraftDirty = false;
+      audioDraftRemoved = false;
+    }
+
+    const now = Date.now();
+    if (editingId) {
+      const card = cards.find(item => String(item.id) === editingId);
+      if (!card) {
+        $('#wordDialog').close();
+        return;
+      }
+      card.front = front;
+      card.back = back;
+      card.transcription = transcription;
+      card.example = example;
+      card.updatedAt = now;
+      saveCards();
+      if (current && String(current.id) === editingId) refreshCurrentCardText();
+      toast('Карточка обновлена', 'success');
+    } else {
+      const card = {
+        id: targetId,
+        front,
+        back,
+        transcription,
+        example,
+        interval: 0,
+        repetition: 0,
+        easeFactor: 2.5,
+        nextReviewDate: 0,
+        createdAt: now,
+        updatedAt: now,
+        lastReviewedAt: 0,
+        firstReviewedAt: 0,
+        lapses: 0,
+        lastRating: '',
+        learnedAt: 0
+      };
+      cards.push(card);
+      saveCards();
+      toast(`Добавлено: ${front}`, 'success');
+      if (!$('#view-study').hidden) {
+        if (!current) startStudy(studyMode);
+        else queue.push(card);
+      }
+    }
+
+    $('#wordDialog').close();
+    updateAll();
+    if (current && String(current.id) === String(targetId)) {
+      if (audioChanged) preloadAudioForCard(current);
+      updateTrainingModeUI();
+    }
+  } finally {
+    savingWord = false;
+  }
 }
 
 /* ===== Подтверждение ===== */
 function openConfirm(title, message, confirmLabel, action, danger = false) {
   const dialog = $('#confirmDialog');
   if (!dialog) return;
-  stopSpeaking();
+  stopPlayback();
   $('#confirmTitle').textContent = title;
   $('#confirmMessage').textContent = message;
   const ok = $('#confirmOk');
@@ -1701,11 +2625,1178 @@ function askDelete(card) {
         current = null;
         nextCard();
       }
+      if (hasCustomAudio(card.id)) deleteAudioForCard(card.id);
       updateAll();
       toast('Карточка удалена', 'success');
     },
     true
   );
+}
+
+/* ===== Спорт и привычки: данные ===== */
+function defaultSportSchedule() {
+  return SPORT_DEFAULT_SCHEDULE.map(item => ({ ...item }));
+}
+function cloneSchedule(list) {
+  return (Array.isArray(list) ? list : SPORT_DEFAULT_SCHEDULE).map(item => ({
+    kind: item && item.kind === 'workout' ? 'workout' : 'rest',
+    title: item && item.title ? String(item.title) : 'Отдых',
+    time: item && item.time ? String(item.time) : DEFAULT_WORKOUT_TIME
+  }));
+}
+function cloneSportData(data) {
+  return JSON.parse(JSON.stringify(data));
+}
+function createDefaultSportData() {
+  const today = localDateStamp();
+  return {
+    version: SPORT_VERSION,
+    startDate: today,
+    schedule: defaultSportSchedule(),
+    scheduleHistory: [{ from: SPORT_HISTORY_BASELINE, schedule: defaultSportSchedule() }],
+    plankTime: DEFAULT_PLANK_TIME,
+    days: {},
+    updatedAt: 0
+  };
+}
+function normalizeSportTime(value, fallback) {
+  const match = /^(\d{1,2}):(\d{2})$/.exec(String(value || '').trim());
+  if (!match) return fallback;
+  const hours = Number(match[1]);
+  const minutes = Number(match[2]);
+  if (hours < 0 || hours > 23 || minutes < 0 || minutes > 59) return fallback;
+  return `${String(hours).padStart(2, '0')}:${String(minutes).padStart(2, '0')}`;
+}
+function normalizeSportScheduleItem(raw, fallback) {
+  const fb = fallback && typeof fallback === 'object'
+    ? fallback
+    : { kind: 'rest', title: 'Отдых', time: DEFAULT_WORKOUT_TIME };
+  const fbTime = normalizeSportTime(fb.time, DEFAULT_WORKOUT_TIME);
+  if (!raw || typeof raw !== 'object') {
+    return { kind: fb.kind === 'workout' ? 'workout' : 'rest', title: fb.kind === 'workout' ? firstText(fb.title, 'Тренировка').slice(0, 80) : 'Отдых', time: fbTime };
+  }
+  const time = normalizeSportTime(raw.time, fbTime);
+  if (raw.kind !== 'workout') return { kind: 'rest', title: 'Отдых', time };
+  return { kind: 'workout', title: firstText(raw.title, 'Тренировка').slice(0, 80), time };
+}
+function normalizeSportSchedule(list, fallbackList) {
+  const source = Array.isArray(list) ? list : [];
+  const fallback = Array.isArray(fallbackList) ? fallbackList : SPORT_DEFAULT_SCHEDULE;
+  return Array.from({ length: 7 }, (_, index) => normalizeSportScheduleItem(source[index], normalizeSportScheduleItem(fallback[index], SPORT_DEFAULT_SCHEDULE[index])));
+}
+function normalizeSportDay(raw) {
+  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return null;
+  const day = {
+    done: raw.done === true,
+    stretch: raw.stretch === true,
+    plank: raw.plank === true,
+    note: String(raw.note === undefined || raw.note === null ? '' : raw.note).replace(/\r\n/g, '\n').slice(0, 500),
+    movedOut: null,
+    added: [],
+    updatedAt: asNumber(raw.updatedAt)
+  };
+  if (raw.movedOut && typeof raw.movedOut === 'object' && isValidDateKey(raw.movedOut.to)) {
+    day.movedOut = { to: String(raw.movedOut.to), movedAt: asNumber(raw.movedOut.movedAt) };
+  }
+  const seen = new Set();
+  for (const item of Array.isArray(raw.added) ? raw.added : []) {
+    if (!item || typeof item !== 'object') continue;
+    const from = String(item.from || '');
+    if (!isValidDateKey(from)) continue;
+    const id = firstText(item.id, `sched:${from}`);
+    if (seen.has(id)) continue;
+    seen.add(id);
+    day.added.push({
+      id,
+      from,
+      title: firstText(item.title, 'Тренировка').slice(0, 80),
+      time: normalizeSportTime(item.time, DEFAULT_WORKOUT_TIME),
+      movedAt: asNumber(item.movedAt)
+    });
+  }
+  if (!day.done && !day.stretch && !day.plank && !day.note && !day.movedOut && !day.added.length) return null;
+  return day;
+}
+function normalizeSportData(raw, fallbackStart) {
+  const today = localDateStamp();
+  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return createDefaultSportData();
+  let history = [];
+  for (const entry of Array.isArray(raw.scheduleHistory) ? raw.scheduleHistory : []) {
+    if (!entry || typeof entry !== 'object' || !isValidDateKey(entry.from)) continue;
+    if (String(entry.from) > today) continue;
+    history.push({ from: String(entry.from), schedule: normalizeSportSchedule(entry.schedule, raw.schedule) });
+  }
+  history.sort((a, b) => a.from.localeCompare(b.from));
+  const dedup = new Map();
+  for (const entry of history) dedup.set(entry.from, entry);
+  history = [...dedup.values()].sort((a, b) => a.from.localeCompare(b.from));
+  const rawSchedule = normalizeSportSchedule(raw.schedule);
+  let resolved = rawSchedule;
+  for (const entry of history) {
+    if (entry.from <= today) resolved = entry.schedule;
+  }
+  if (!history.length) history = [{ from: SPORT_HISTORY_BASELINE, schedule: cloneSchedule(resolved) }];
+  else if (!history.some(entry => entry.from <= today)) history.unshift({ from: SPORT_HISTORY_BASELINE, schedule: cloneSchedule(resolved) });
+
+  const days = {};
+  let earliest = '';
+  const rawDays = raw.days && typeof raw.days === 'object' && !Array.isArray(raw.days) ? raw.days : {};
+  for (const [key, value] of Object.entries(rawDays)) {
+    if (!isValidDateKey(key)) continue;
+    const day = normalizeSportDay(value);
+    if (!day) continue;
+    days[key] = day;
+    if (!earliest || key < earliest) earliest = key;
+  }
+
+  let startDate = isValidDateKey(raw.startDate) ? String(raw.startDate) : '';
+  for (const entry of history) {
+    if (entry.from === SPORT_HISTORY_BASELINE) continue;
+    if (!startDate || entry.from < startDate) startDate = entry.from;
+  }
+  if (earliest && (!startDate || earliest < startDate)) startDate = earliest;
+  if (!startDate) startDate = isValidDateKey(fallbackStart) ? fallbackStart : today;
+  if (startDate > today) startDate = today;
+
+  return {
+    version: SPORT_VERSION,
+    startDate,
+    schedule: cloneSchedule(resolved),
+    scheduleHistory: history.map(entry => ({ from: entry.from, schedule: cloneSchedule(entry.schedule) })),
+    plankTime: normalizeSportTime(raw.plankTime, DEFAULT_PLANK_TIME),
+    days,
+    updatedAt: asNumber(raw.updatedAt)
+  };
+}
+function loadSport() {
+  const raw = parseJSON(storageGet(SPORT_KEY), null);
+  sport = normalizeSportData(raw, null);
+}
+function pruneSportDays() {
+  for (const key of Object.keys(sport.days)) {
+    const day = sport.days[key];
+    if (!day) { delete sport.days[key]; continue; }
+    if (day.done && !effectiveWorkoutsFor(key).length) day.done = false;
+    const cleaned = normalizeSportDay(day);
+    if (cleaned) sport.days[key] = cleaned;
+    else delete sport.days[key];
+  }
+}
+function saveSport() {
+  pruneSportDays();
+  sport.updatedAt = Date.now();
+  const ok = storageSet(SPORT_KEY, JSON.stringify(sport));
+  if (!ok) toast('Не удалось сохранить данные спорта на устройстве', 'error', 4000);
+  return ok;
+}
+function ensureSportDay(dateKey) {
+  const existing = sport.days[dateKey];
+  if (existing) return existing;
+  const day = { done: false, stretch: false, plank: false, note: '', movedOut: null, added: [], updatedAt: 0 };
+  sport.days[dateKey] = day;
+  return day;
+}
+function noteSportDayTouched(dateKey) {
+  if (isValidDateKey(dateKey) && dateKey < sport.startDate) sport.startDate = dateKey;
+}
+
+/* ===== Спорт: расписание и план на день ===== */
+function weekdayIndexFor(dateKey) {
+  return (dateKeyToLocalDate(dateKey).getDay() + 6) % 7;
+}
+function scheduleForDate(dateKey) {
+  const history = Array.isArray(sport.scheduleHistory) ? sport.scheduleHistory : [];
+  let chosen = null;
+  for (const entry of history) {
+    if (entry.from <= dateKey) chosen = entry;
+    else break;
+  }
+  return normalizeSportSchedule(chosen ? chosen.schedule : sport.schedule, sport.schedule);
+}
+function baseWorkoutFor(dateKey) {
+  if (!isValidDateKey(dateKey)) return null;
+  const item = scheduleForDate(dateKey)[weekdayIndexFor(dateKey)];
+  if (!item || item.kind !== 'workout') return null;
+  return { id: `sched:${dateKey}`, date: dateKey, title: item.title, time: item.time, moved: false };
+}
+function effectiveWorkoutsFor(dateKey) {
+  const day = sport.days[dateKey];
+  const out = [];
+  const base = baseWorkoutFor(dateKey);
+  if (base && !(day && day.movedOut)) out.push(base);
+  if (day && Array.isArray(day.added)) {
+    for (const item of day.added) {
+      out.push({ id: item.id, date: dateKey, title: item.title, time: item.time, from: item.from, moved: true });
+    }
+  }
+  return out;
+}
+function sportDayStatus(dateKey) {
+  const today = localDateStamp();
+  const workouts = effectiveWorkoutsFor(dateKey);
+  const day = sport.days[dateKey];
+  if (workouts.length) {
+    if (day && day.done) return 'done';
+    return dateKey < today ? 'missed' : 'planned';
+  }
+  if (day && day.movedOut) return 'moved';
+  return 'rest';
+}
+function sportStatusLabel(status) {
+  return {
+    done: 'Выполнена',
+    planned: 'Запланирована',
+    missed: 'Пропущена',
+    rest: 'Отдых',
+    moved: 'Перенесена'
+  }[status] || 'Отдых';
+}
+function formatSportDate(dateKey) {
+  return capitalize(dateKeyToLocalDate(dateKey).toLocaleDateString('ru-RU', { weekday: 'short', day: 'numeric', month: 'long' }));
+}
+function sportTodayPending() {
+  const today = localDateStamp();
+  const day = sport.days[today] || null;
+  const hasWorkout = effectiveWorkoutsFor(today).length > 0;
+  const workoutPending = hasWorkout && !(day && day.done);
+  const plankPending = !(day && day.plank);
+  return {
+    hasWorkout,
+    workoutPending,
+    plankPending,
+    count: (workoutPending ? 1 : 0) + (plankPending ? 1 : 0)
+  };
+}
+
+/* ===== Спорт: серии ===== */
+function isSportPlankDone(dateKey) {
+  const day = sport.days[dateKey];
+  return !!(day && day.plank);
+}
+function computePlankStreak() {
+  const today = localDateStamp();
+  const start = sport.startDate && sport.startDate <= today ? sport.startDate : today;
+  let current = 0;
+  let cursor = isSportPlankDone(today) ? today : shiftDateKey(today, -1);
+  let guard = 0;
+  while (cursor >= start && guard < 100000) {
+    if (!isSportPlankDone(cursor)) break;
+    current += 1;
+    cursor = shiftDateKey(cursor, -1);
+    guard += 1;
+  }
+  let best = current;
+  let run = 0;
+  cursor = start;
+  guard = 0;
+  while (cursor <= today && guard < 100000) {
+    if (cursor === today && !isSportPlankDone(today)) break;
+    if (isSportPlankDone(cursor)) {
+      run += 1;
+      if (run > best) best = run;
+    } else {
+      run = 0;
+    }
+    cursor = shiftDateKey(cursor, 1);
+    guard += 1;
+  }
+  return { current, best, todayDone: isSportPlankDone(today) };
+}
+function computeScheduleStreak() {
+  const today = localDateStamp();
+  const start = sport.startDate && sport.startDate <= today ? sport.startDate : today;
+  const stateOf = dateKey => {
+    const hasPlan = effectiveWorkoutsFor(dateKey).length > 0;
+    const day = sport.days[dateKey];
+    return { hasPlan, done: hasPlan && !!(day && day.done) };
+  };
+  const todayState = stateOf(today);
+  let current = 0;
+  let cursor = todayState.hasPlan && !todayState.done ? shiftDateKey(today, -1) : today;
+  let guard = 0;
+  while (cursor >= start && guard < 100000) {
+    const state = stateOf(cursor);
+    if (state.hasPlan) {
+      if (!state.done) break;
+      current += 1;
+    }
+    cursor = shiftDateKey(cursor, -1);
+    guard += 1;
+  }
+  let best = current;
+  let run = 0;
+  cursor = start;
+  guard = 0;
+  while (cursor <= today && guard < 100000) {
+    const state = stateOf(cursor);
+    if (cursor === today && state.hasPlan && !state.done) break;
+    if (state.hasPlan) {
+      if (state.done) {
+        run += 1;
+        if (run > best) best = run;
+      } else {
+        run = 0;
+      }
+    }
+    cursor = shiftDateKey(cursor, 1);
+    guard += 1;
+  }
+  return { current, best, todayPlanned: todayState.hasPlan, todayDone: todayState.done };
+}
+
+/* ===== Спорт: действия ===== */
+function setSportDone(dateKey, checked) {
+  if (!isValidDateKey(dateKey) || dateKey > localDateStamp()) return;
+  const workouts = effectiveWorkoutsFor(dateKey);
+  if (!workouts.length) return;
+  const day = ensureSportDay(dateKey);
+  const next = !!checked;
+  if (day.done === next && !next) return;
+  day.done = next;
+  day.updatedAt = Date.now();
+  if (next) noteSportDayTouched(dateKey);
+  saveSport();
+  renderSport();
+  if (next) toast('Тренировка отмечена выполненной', 'success', 2000);
+}
+function stopPlankTimer(reset) {
+  if (plankTimerInterval) {
+    clearInterval(plankTimerInterval);
+    plankTimerInterval = null;
+  }
+  plankTimerRunning = false;
+  if (reset !== false) plankTimerRemaining = PLANK_SECONDS;
+}
+function setSportHabit(dateKey, field, checked) {
+  if (!['plank', 'stretch'].includes(field)) return;
+  if (!isValidDateKey(dateKey) || dateKey > localDateStamp()) return;
+  const day = ensureSportDay(dateKey);
+  const next = !!checked;
+  day[field] = next;
+  day.updatedAt = Date.now();
+  if (next) noteSportDayTouched(dateKey);
+  if (field === 'plank' && dateKey === localDateStamp()) stopPlankTimer(true);
+  saveSport();
+  renderSport();
+  if (field === 'plank' && next) toast('Планка отмечена выполненной', 'success', 2000);
+}
+function setSportNote(dateKey, value) {
+  if (!isValidDateKey(dateKey) || dateKey > localDateStamp()) return;
+  const day = ensureSportDay(dateKey);
+  const text = String(value === undefined || value === null ? '' : value).replace(/\r\n/g, '\n').slice(0, 500);
+  if (day.note === text) return;
+  day.note = text;
+  day.updatedAt = Date.now();
+  saveSport();
+}
+function moveWorkout(sourceDate, targetDate) {
+  const today = localDateStamp();
+  if (!isValidDateKey(sourceDate) || !isValidDateKey(targetDate)) return { ok: false, error: 'Некорректная дата' };
+  const base = baseWorkoutFor(sourceDate);
+  if (!base) return { ok: false, error: 'В этот день нет тренировки по расписанию' };
+  const sourceDay = sport.days[sourceDate] || null;
+  if (sourceDay && sourceDay.movedOut) return { ok: false, error: 'Тренировка уже перенесена' };
+  if (sourceDay && sourceDay.done) return { ok: false, error: 'Сначала снимите отметку выполнения' };
+  if (targetDate === sourceDate) return { ok: false, error: 'Выберите другой день' };
+  if (targetDate < today) return { ok: false, error: 'Перенести можно только на сегодня или будущую дату' };
+  const source = ensureSportDay(sourceDate);
+  const target = ensureSportDay(targetDate);
+  if (target.added.some(item => item.id === base.id)) return { ok: false, error: 'Тренировка уже перенесена на этот день' };
+  const now = Date.now();
+  source.done = false;
+  source.movedOut = { to: targetDate, movedAt: now };
+  source.updatedAt = now;
+  target.added.push({ id: base.id, from: sourceDate, title: base.title, time: base.time, movedAt: now });
+  target.updatedAt = now;
+  noteSportDayTouched(sourceDate);
+  saveSport();
+  renderSport();
+  return { ok: true };
+}
+function undoWorkoutMove(sourceDate) {
+  if (!isValidDateKey(sourceDate)) return;
+  const source = sport.days[sourceDate];
+  if (!source || !source.movedOut) return;
+  const targetDate = source.movedOut.to;
+  const baseId = `sched:${sourceDate}`;
+  const target = sport.days[targetDate];
+  if (target && Array.isArray(target.added)) {
+    target.added = target.added.filter(item => item.id !== baseId);
+    target.updatedAt = Date.now();
+  }
+  delete source.movedOut;
+  source.updatedAt = Date.now();
+  saveSport();
+  renderSport();
+  toast('Тренировка возвращена в исходный день', 'success', 2400);
+}
+function mergeSportData(incoming) {
+  if (!incoming) return;
+  if (incoming.startDate && (!sport.startDate || incoming.startDate < sport.startDate)) sport.startDate = incoming.startDate;
+  for (const [key, day] of Object.entries(incoming.days || {})) {
+    const currentDay = sport.days[key];
+    if (!currentDay || asNumber(day.updatedAt) > asNumber(currentDay.updatedAt)) {
+      const copy = normalizeSportDay(day);
+      if (copy) sport.days[key] = copy;
+    }
+  }
+}
+
+/* ===== Спорт: отображение ===== */
+function createSportToggle(labelText, checked, onChange) {
+  const label = document.createElement('label');
+  label.className = 'toggle-row sport-check';
+  const input = document.createElement('input');
+  input.type = 'checkbox';
+  input.checked = !!checked;
+  input.addEventListener('change', () => onChange(input.checked));
+  const span = document.createElement('span');
+  span.textContent = labelText;
+  label.append(input, span);
+  return label;
+}
+function createSportWorkoutRow(workout) {
+  const row = document.createElement('div');
+  row.className = 'sport-workout-item';
+  const title = document.createElement('strong');
+  title.textContent = workout.title;
+  const meta = document.createElement('span');
+  meta.className = 'sport-workout-meta';
+  const parts = [workout.time || DEFAULT_WORKOUT_TIME];
+  if (workout.moved && workout.from) parts.push(`перенесена с ${formatSportDate(workout.from)}`);
+  meta.textContent = parts.join(' · ');
+  row.append(title, meta);
+  return row;
+}
+function createMoveWorkoutButton(sourceDate) {
+  const button = document.createElement('button');
+  button.type = 'button';
+  button.className = 'btn small secondary sport-move-btn';
+  button.textContent = 'Перенести на другую дату';
+  button.addEventListener('click', () => openSportMoveDialog(sourceDate));
+  return button;
+}
+function createUndoMoveButton(sourceDate) {
+  const button = document.createElement('button');
+  button.type = 'button';
+  button.className = 'btn small ghost sport-move-btn';
+  button.textContent = 'Вернуть тренировку';
+  button.addEventListener('click', () => undoWorkoutMove(sourceDate));
+  return button;
+}
+
+function renderSportToday() {
+  const today = localDateStamp();
+  const label = $('#sportTodayLabel');
+  if (label) label.textContent = `Сегодня · ${formatSportDate(today)}`;
+  const host = $('#sportTodayWorkout');
+  if (host) {
+    const workouts = effectiveWorkoutsFor(today);
+    const base = baseWorkoutFor(today);
+    const day = sport.days[today] || null;
+    host.replaceChildren();
+    if (workouts.length) {
+      for (const workout of workouts) host.appendChild(createSportWorkoutRow(workout));
+      host.appendChild(createSportToggle('Тренировка выполнена', day && day.done, checked => setSportDone(today, checked)));
+      if (base && !(day && day.movedOut) && !(day && day.done)) host.appendChild(createMoveWorkoutButton(today));
+    } else if (day && day.movedOut) {
+      const text = document.createElement('p');
+      text.className = 'sport-moved-note';
+      text.textContent = `Тренировка${base ? ` «${base.title}»` : ''} перенесена на ${formatSportDate(day.movedOut.to)}.`;
+      host.appendChild(text);
+      host.appendChild(createUndoMoveButton(today));
+    } else {
+      const rest = document.createElement('p');
+      rest.className = 'sport-rest-note';
+      rest.textContent = 'Сегодня отдых — восстановление после тренировок.';
+      host.appendChild(rest);
+    }
+  }
+  const note = $('#sportTodayNote');
+  if (note && document.activeElement !== note) {
+    note.value = (sport.days[today] && sport.days[today].note) || '';
+  }
+  const stretch = $('#sportTodayStretch');
+  if (stretch) stretch.checked = !!(sport.days[today] && sport.days[today].stretch);
+  const plank = $('#sportTodayPlank');
+  if (plank) plank.checked = !!(sport.days[today] && sport.days[today].plank);
+  renderPlankTimerUI();
+}
+
+function renderSportStreaks() {
+  const plank = computePlankStreak();
+  const schedule = computeScheduleStreak();
+  const set = (id, value) => {
+    const el = document.getElementById(id);
+    if (el) el.textContent = String(value);
+  };
+  set('plankStreakCurrent', plank.current);
+  set('plankStreakBest', plank.best);
+  set('scheduleStreakCurrent', schedule.current);
+  set('scheduleStreakBest', schedule.best);
+  const hint = $('#sportStreakHint');
+  if (!hint) return;
+  const pending = sportTodayPending();
+  if (pending.workoutPending && pending.plankPending) {
+    hint.textContent = 'На сегодня не отмечены тренировка и планка. Пропуск плановой тренировки или планки сбрасывает серию, дни отдыха её не прерывают.';
+  } else if (pending.workoutPending) {
+    hint.textContent = 'Планка выполнена. Отметьте тренировку по графику, чтобы продлить серию.';
+  } else if (pending.plankPending) {
+    hint.textContent = pending.hasWorkout
+      ? 'Тренировка выполнена. Осталась планка — она нужна каждый день.'
+      : 'Сегодня отдых по графику. Отметьте планку, чтобы продлить серию.';
+  } else {
+    hint.textContent = pending.hasWorkout
+      ? 'Тренировка и планка выполнены — обе серии продолжаются.'
+      : 'Сегодня отдых по графику, планка выполнена. Дни отдыха серию не прерывают.';
+  }
+}
+
+function renderSportCalendar() {
+  const todayKey = localDateStamp();
+  const title = $('#sportCalTitle');
+  if (title) title.textContent = `${MONTHS_NOM[sportCalendarMonth]} ${sportCalendarYear}`;
+  const grid = $('#sportCalGrid');
+  if (!grid) return;
+  const first = new Date(sportCalendarYear, sportCalendarMonth, 1, 12);
+  const offset = (first.getDay() + 6) % 7;
+  const totalDays = daysInMonth(sportCalendarYear, sportCalendarMonth);
+  const cells = [];
+  for (let i = 0; i < offset; i += 1) {
+    const blank = document.createElement('span');
+    blank.className = 'cal-day blank';
+    blank.setAttribute('aria-hidden', 'true');
+    cells.push(blank);
+  }
+  for (let dayNumber = 1; dayNumber <= totalDays; dayNumber += 1) {
+    const key = monthKey(sportCalendarYear, sportCalendarMonth, dayNumber);
+    const status = sportDayStatus(key);
+    const workouts = effectiveWorkoutsFor(key);
+    const day = sport.days[key] || null;
+    const cell = document.createElement('button');
+    cell.type = 'button';
+    cell.className = `cal-day sport-cell status-${status}`;
+    cell.dataset.sportDate = key;
+    if (key === todayKey) cell.classList.add('today');
+    if (key === sportSelectedDate) cell.classList.add('selected');
+    cell.setAttribute('aria-pressed', String(key === sportSelectedDate));
+    const num = document.createElement('span');
+    num.className = 'sport-day-num';
+    num.textContent = String(dayNumber);
+    cell.appendChild(num);
+    const marks = document.createElement('span');
+    marks.className = 'sport-marks';
+    marks.setAttribute('aria-hidden', 'true');
+    if (day && day.plank) {
+      const mark = document.createElement('i');
+      mark.className = 'sport-mark plank';
+      marks.appendChild(mark);
+    }
+    if (day && day.stretch) {
+      const mark = document.createElement('i');
+      mark.className = 'sport-mark stretch';
+      marks.appendChild(mark);
+    }
+    if (marks.children.length) cell.appendChild(marks);
+    const parts = [formatSportDate(key)];
+    if (workouts.length) parts.push(`${sportStatusLabel(status)}: ${workouts.map(item => item.title).join(', ')}`);
+    else parts.push(sportStatusLabel(status));
+    if (day && day.movedOut) parts.push(`перенесена на ${formatSportDate(day.movedOut.to)}`);
+    if (day && day.plank) parts.push('планка выполнена');
+    if (day && day.stretch) parts.push('растяжка сделана');
+    const aria = parts.join(', ');
+    cell.title = aria;
+    cell.setAttribute('aria-label', aria);
+    cells.push(cell);
+  }
+  const tail = (7 - ((offset + totalDays) % 7)) % 7;
+  for (let i = 0; i < tail; i += 1) {
+    const blank = document.createElement('span');
+    blank.className = 'cal-day blank';
+    blank.setAttribute('aria-hidden', 'true');
+    cells.push(blank);
+  }
+  grid.replaceChildren(...cells);
+}
+
+function shiftSportMonth(delta) {
+  const target = sportCalendarYear * 12 + sportCalendarMonth + delta;
+  sportCalendarYear = Math.floor(target / 12);
+  sportCalendarMonth = ((target % 12) + 12) % 12;
+  const now = dateKeyToLocalDate(localDateStamp());
+  if (sportCalendarYear === now.getFullYear() && sportCalendarMonth === now.getMonth()) {
+    sportSelectedDate = localDateStamp();
+  } else {
+    sportSelectedDate = monthKey(sportCalendarYear, sportCalendarMonth, 1);
+  }
+  renderSportCalendar();
+  renderSportDayDetails();
+}
+function selectSportDate(dateKey) {
+  if (!isValidDateKey(dateKey)) return;
+  sportSelectedDate = dateKey;
+  renderSportCalendar();
+  renderSportDayDetails();
+}
+
+function renderSportDayDetails() {
+  const host = $('#sportDayDetails');
+  if (!host) return;
+  const key = sportSelectedDate;
+  host.replaceChildren();
+  if (!isValidDateKey(key)) return;
+  const today = localDateStamp();
+  const future = key > today;
+  const status = sportDayStatus(key);
+  const workouts = effectiveWorkoutsFor(key);
+  const base = baseWorkoutFor(key);
+  const day = sport.days[key] || null;
+
+  const head = document.createElement('div');
+  head.className = 'sport-details-head';
+  const title = document.createElement('strong');
+  title.textContent = formatSportDate(key);
+  const badge = document.createElement('span');
+  badge.className = `sport-status-badge status-${status}`;
+  badge.textContent = sportStatusLabel(status);
+  head.append(title, badge);
+  host.appendChild(head);
+
+  if (workouts.length) {
+    const list = document.createElement('div');
+    list.className = 'sport-workouts';
+    for (const workout of workouts) list.appendChild(createSportWorkoutRow(workout));
+    host.appendChild(list);
+  } else if (!(day && day.movedOut)) {
+    const rest = document.createElement('p');
+    rest.className = 'sport-rest-note';
+    rest.textContent = 'День отдыха — восстановление после тренировок.';
+    host.appendChild(rest);
+  }
+
+  if (day && day.movedOut) {
+    const moved = document.createElement('p');
+    moved.className = 'sport-moved-note';
+    moved.textContent = `Тренировка${base ? ` «${base.title}»` : ''} перенесена на ${formatSportDate(day.movedOut.to)}.`;
+    host.appendChild(moved);
+    host.appendChild(createUndoMoveButton(key));
+  }
+
+  if (!future) {
+    if (workouts.length) {
+      host.appendChild(createSportToggle('Тренировка выполнена', day && day.done, checked => setSportDone(key, checked)));
+    }
+    const habits = document.createElement('div');
+    habits.className = 'sport-details-habits';
+    habits.appendChild(createSportToggle('Планка выполнена', day && day.plank, checked => setSportHabit(key, 'plank', checked)));
+    habits.appendChild(createSportToggle('Растяжка сделана', day && day.stretch, checked => setSportHabit(key, 'stretch', checked)));
+    host.appendChild(habits);
+    const noteLabel = document.createElement('label');
+    noteLabel.className = 'field compact-field';
+    noteLabel.textContent = 'Заметка';
+    const note = document.createElement('textarea');
+    note.rows = 2;
+    note.maxLength = 500;
+    note.placeholder = 'Веса, самочувствие, что сделано';
+    note.value = day && day.note ? day.note : '';
+    note.addEventListener('input', () => setSportNote(key, note.value));
+    noteLabel.appendChild(note);
+    host.appendChild(noteLabel);
+  } else {
+    const hint = document.createElement('p');
+    hint.className = 'hint-text';
+    hint.textContent = 'Будущий день: отметки и заметка станут доступны в этот день. Перенести тренировку на другую дату можно уже сейчас.';
+    host.appendChild(hint);
+  }
+
+  if (base && !(day && day.movedOut) && !(day && day.done)) {
+    host.appendChild(createMoveWorkoutButton(key));
+  }
+}
+
+function renderSport() {
+  renderSportToday();
+  renderSportStreaks();
+  renderSportCalendar();
+  renderSportDayDetails();
+  renderScheduleEditor(false);
+  const plankInput = $('#plankReminderTime');
+  if (plankInput && document.activeElement !== plankInput) plankInput.value = sport.plankTime || DEFAULT_PLANK_TIME;
+  updateSportIndicators();
+}
+
+function updateSportIndicators() {
+  const pending = sportTodayPending();
+  const pendingBits = [];
+  if (pending.workoutPending) pendingBits.push('тренировка');
+  if (pending.plankPending) pendingBits.push('планка');
+  const hint = pendingBits.length ? `На сегодня: ${pendingBits.join(', ')}` : '';
+  for (const id of ['settingsTabDot', 'sportTabDot']) {
+    const dot = document.getElementById(id);
+    if (dot) {
+      dot.hidden = pending.count === 0;
+      dot.title = hint;
+    }
+  }
+  const settingsTab = $('.tabbar [data-tab="settings"]');
+  if (settingsTab) {
+    settingsTab.setAttribute('aria-label', pending.count ? `Ещё, есть задачи на сегодня: ${hint}` : 'Ещё');
+  }
+  if (lastAppBadgeCount !== pending.count) {
+    lastAppBadgeCount = pending.count;
+    try {
+      if (pending.count > 0 && typeof navigator.setAppBadge === 'function') {
+        const result = navigator.setAppBadge(pending.count);
+        if (result && typeof result.catch === 'function') result.catch(() => {});
+      } else if (typeof navigator.clearAppBadge === 'function') {
+        const result = navigator.clearAppBadge();
+        if (result && typeof result.catch === 'function') result.catch(() => {});
+      }
+    } catch { /* Badging API может быть запрещён */ }
+  }
+}
+
+/* ===== Спорт: таймер планки ===== */
+function ensurePlankAudioContext() {
+  try {
+    const Ctx = window.AudioContext || window.webkitAudioContext;
+    if (!Ctx) return null;
+    if (!plankAudioContext) plankAudioContext = new Ctx();
+    if (plankAudioContext.state === 'suspended') {
+      const resumed = plankAudioContext.resume();
+      if (resumed && typeof resumed.catch === 'function') resumed.catch(() => {});
+    }
+    return plankAudioContext;
+  } catch {
+    return null;
+  }
+}
+function playPlankSignal() {
+  try {
+    const ctx = ensurePlankAudioContext();
+    if (ctx) {
+      const run = () => {
+        try {
+          const base = ctx.currentTime + 0.02;
+          [0, 0.24, 0.48].forEach((offset, index) => {
+            const osc = ctx.createOscillator();
+            const gain = ctx.createGain();
+            osc.type = 'sine';
+            osc.frequency.setValueAtTime(index === 2 ? 1174.66 : 880, base + offset);
+            gain.gain.setValueAtTime(0.0001, base + offset);
+            gain.gain.exponentialRampToValueAtTime(0.28, base + offset + 0.02);
+            gain.gain.exponentialRampToValueAtTime(0.0001, base + offset + 0.2);
+            osc.connect(gain);
+            gain.connect(ctx.destination);
+            osc.start(base + offset);
+            osc.stop(base + offset + 0.22);
+          });
+        } catch { /* ignore */ }
+      };
+      if (ctx.state === 'suspended') {
+        const resumed = ctx.resume();
+        if (resumed && typeof resumed.then === 'function') resumed.then(run).catch(() => {});
+        else run();
+      } else {
+        run();
+      }
+    }
+  } catch { /* ignore */ }
+  try {
+    if (typeof navigator.vibrate === 'function') navigator.vibrate([200, 100, 200]);
+  } catch { /* ignore */ }
+}
+function formatPlankTime(seconds) {
+  const total = Math.max(0, Math.ceil(seconds - 0.0001));
+  return `${String(Math.floor(total / 60)).padStart(2, '0')}:${String(total % 60).padStart(2, '0')}`;
+}
+function renderPlankTimerUI() {
+  const display = $('#plankTimerDisplay');
+  const toggle = $('#plankTimerToggle');
+  const reset = $('#plankTimerReset');
+  const card = $('.plank-card');
+  if (display) display.textContent = formatPlankTime(plankTimerRemaining);
+  if (toggle) {
+    toggle.textContent = plankTimerRunning
+      ? 'Пауза'
+      : (plankTimerRemaining > 0 && plankTimerRemaining < PLANK_SECONDS - 0.05 ? 'Продолжить' : 'Старт');
+  }
+  if (reset) reset.disabled = !plankTimerRunning && plankTimerRemaining >= PLANK_SECONDS;
+  if (card) {
+    card.classList.toggle('running', plankTimerRunning);
+    card.classList.toggle('finished', !plankTimerRunning && plankTimerRemaining <= 0);
+  }
+}
+function finishPlankTimer() {
+  if (plankTimerInterval) {
+    clearInterval(plankTimerInterval);
+    plankTimerInterval = null;
+  }
+  plankTimerRunning = false;
+  plankTimerRemaining = 0;
+  const today = localDateStamp();
+  const wasDone = isSportPlankDone(today);
+  if (!wasDone) {
+    const day = ensureSportDay(today);
+    day.plank = true;
+    day.updatedAt = Date.now();
+    noteSportDayTouched(today);
+    saveSport();
+    renderSport();
+  } else {
+    renderPlankTimerUI();
+  }
+  playPlankSignal();
+  toast(wasDone ? '60 секунд планки — отлично!' : 'Планка 60 секунд — выполнена!', 'success', 3200);
+}
+function plankTimerTick() {
+  if (!plankTimerRunning) return;
+  const remaining = (plankTimerEndsAt - Date.now()) / 1000;
+  if (remaining <= 0) {
+    finishPlankTimer();
+    return;
+  }
+  plankTimerRemaining = remaining;
+  renderPlankTimerUI();
+}
+function togglePlankTimer() {
+  if (plankTimerRunning) {
+    const remaining = Math.max(0, (plankTimerEndsAt - Date.now()) / 1000);
+    stopPlankTimer(false);
+    plankTimerRemaining = remaining;
+    renderPlankTimerUI();
+    return;
+  }
+  if (plankTimerRemaining <= 0) plankTimerRemaining = PLANK_SECONDS;
+  plankTimerRunning = true;
+  plankTimerEndsAt = Date.now() + plankTimerRemaining * 1000;
+  if (plankTimerInterval) clearInterval(plankTimerInterval);
+  plankTimerInterval = setInterval(plankTimerTick, 150);
+  ensurePlankAudioContext();
+  renderPlankTimerUI();
+}
+function resetPlankTimer() {
+  stopPlankTimer(true);
+  renderPlankTimerUI();
+}
+
+/* ===== Спорт: редактор расписания ===== */
+function renderScheduleEditor(force) {
+  const host = $('#sportScheduleEditor');
+  if (!host) return;
+  if (scheduleEditorBuilt && scheduleEditorDirty && !force) return;
+  scheduleDraft = cloneSchedule(sport.schedule);
+  scheduleEditorDirty = false;
+  scheduleEditorBuilt = true;
+  host.replaceChildren();
+  for (let index = 0; index < 7; index += 1) host.appendChild(createScheduleEditorRow(index));
+}
+function createScheduleEditorRow(index) {
+  const row = document.createElement('div');
+  row.className = 'schedule-row';
+  const head = document.createElement('div');
+  head.className = 'schedule-row-head';
+  const dayName = document.createElement('strong');
+  dayName.textContent = SPORT_WEEKDAYS_LONG[index];
+  const select = document.createElement('select');
+  select.className = 'schedule-kind-select';
+  select.setAttribute('aria-label', `Тип дня: ${SPORT_WEEKDAYS_LONG[index]}`);
+  for (const [value, text] of [['workout', 'Тренировка'], ['rest', 'Отдых']]) {
+    const option = document.createElement('option');
+    option.value = value;
+    option.textContent = text;
+    select.appendChild(option);
+  }
+  head.append(dayName, select);
+
+  const fields = document.createElement('div');
+  fields.className = 'schedule-fields';
+  const titleLabel = document.createElement('label');
+  titleLabel.className = 'schedule-field grow';
+  titleLabel.textContent = 'Название / группы мышц';
+  const titleInput = document.createElement('input');
+  titleInput.type = 'text';
+  titleInput.maxLength = 80;
+  titleInput.placeholder = 'Например, Ноги и ягодицы';
+  titleLabel.appendChild(titleInput);
+  const timeLabel = document.createElement('label');
+  timeLabel.className = 'schedule-field time';
+  timeLabel.textContent = 'Время';
+  const timeInput = document.createElement('input');
+  timeInput.type = 'time';
+  timeInput.step = '300';
+  timeLabel.appendChild(timeInput);
+  fields.append(titleLabel, timeLabel);
+
+  const syncRow = () => {
+    const item = scheduleDraft[index];
+    select.value = item.kind;
+    const isWorkout = item.kind === 'workout';
+    titleInput.disabled = !isWorkout;
+    timeInput.disabled = !isWorkout;
+    titleLabel.classList.toggle('disabled', !isWorkout);
+    timeLabel.classList.toggle('disabled', !isWorkout);
+    titleInput.value = isWorkout ? (item.title === 'Отдых' ? '' : item.title) : 'Отдых';
+    timeInput.value = normalizeSportTime(item.time, DEFAULT_WORKOUT_TIME);
+  };
+
+  select.addEventListener('change', () => {
+    const item = scheduleDraft[index];
+    item.kind = select.value === 'workout' ? 'workout' : 'rest';
+    if (item.kind === 'workout' && (!item.title || item.title === 'Отдых')) item.title = '';
+    scheduleEditorDirty = true;
+    syncRow();
+  });
+  titleInput.addEventListener('input', () => {
+    scheduleDraft[index].title = titleInput.value;
+    scheduleEditorDirty = true;
+  });
+  timeInput.addEventListener('input', () => {
+    if (timeInput.value) scheduleDraft[index].time = timeInput.value;
+    scheduleEditorDirty = true;
+  });
+
+  row.append(head, fields);
+  syncRow();
+  return row;
+}
+function saveScheduleFromEditor() {
+  if (!Array.isArray(scheduleDraft)) return;
+  const next = [];
+  for (let index = 0; index < 7; index += 1) {
+    const item = scheduleDraft[index] || SPORT_DEFAULT_SCHEDULE[index];
+    const time = normalizeSportTime(item.time, DEFAULT_WORKOUT_TIME);
+    if (item.kind === 'workout') {
+      next.push({ kind: 'workout', title: firstText(item.title, 'Тренировка').slice(0, 80), time });
+    } else {
+      next.push({ kind: 'rest', title: 'Отдых', time });
+    }
+  }
+  if (JSON.stringify(next) === JSON.stringify(sport.schedule)) {
+    scheduleEditorDirty = false;
+    renderScheduleEditor(true);
+    toast('Расписание не изменилось', 'info', 2000);
+    return;
+  }
+  const today = localDateStamp();
+  const todayIndex = weekdayIndexFor(today);
+  const beforeToday = scheduleForDate(today)[todayIndex];
+  const afterToday = next[todayIndex];
+  let history = sport.scheduleHistory.filter(entry => entry.from < today);
+  if (!history.length) {
+    history = [{ from: SPORT_HISTORY_BASELINE, schedule: cloneSchedule(scheduleForDate(today)) }];
+  }
+  history.push({ from: today, schedule: cloneSchedule(next) });
+  sport.scheduleHistory = history;
+  sport.schedule = next;
+  const planChanged = beforeToday.kind !== afterToday.kind
+    || (afterToday.kind === 'workout' && beforeToday.title !== afterToday.title);
+  const todayDay = sport.days[today];
+  if (planChanged && todayDay) {
+    todayDay.done = false;
+    todayDay.updatedAt = Date.now();
+  }
+  if (afterToday.kind === 'workout') noteSportDayTouched(today);
+  saveSport();
+  scheduleEditorDirty = false;
+  renderSport();
+  toast('Расписание сохранено и действует с сегодняшнего дня', 'success', 3200);
+}
+
+/* ===== Спорт: перенос тренировки ===== */
+function openSportMoveDialog(sourceDate) {
+  const dialog = $('#sportMoveDialog');
+  if (!dialog || !isValidDateKey(sourceDate)) return;
+  const base = baseWorkoutFor(sourceDate);
+  if (!base) {
+    toast('В этот день нет тренировки по расписанию', 'info', 2600);
+    return;
+  }
+  const day = sport.days[sourceDate] || null;
+  if (day && day.movedOut) {
+    toast('Эта тренировка уже перенесена', 'info', 2600);
+    return;
+  }
+  if (day && day.done) {
+    toast('Сначала снимите отметку выполнения', 'info', 2600);
+    return;
+  }
+  const today = localDateStamp();
+  sportMoveContext = { sourceDate };
+  const info = $('#sportMoveInfo');
+  if (info) {
+    info.textContent = `Тренировка «${base.title}» (${formatSportDate(sourceDate)}, ${base.time}). Выберите день: сегодня или позже. Если в выбранном дне уже есть тренировка, перенесённая добавится второй.`;
+  }
+  const input = $('#sportMoveDate');
+  if (input) {
+    input.min = today;
+    const nextDay = shiftDateKey(sourceDate, 1);
+    input.value = nextDay >= today ? nextDay : today;
+  }
+  const error = $('#sportMoveError');
+  if (error) error.textContent = '';
+  if (dialog.open) dialog.close();
+  dialog.showModal();
+}
+function closeSportMoveDialog() {
+  sportMoveContext = null;
+  const dialog = $('#sportMoveDialog');
+  if (dialog && dialog.open) dialog.close();
+}
+function confirmSportMove() {
+  if (!sportMoveContext) return;
+  const sourceDate = sportMoveContext.sourceDate;
+  const input = $('#sportMoveDate');
+  const targetDate = input ? input.value : '';
+  const error = $('#sportMoveError');
+  const today = localDateStamp();
+  if (!isValidDateKey(targetDate)) {
+    if (error) error.textContent = 'Выберите дату';
+    return;
+  }
+  if (targetDate === sourceDate) {
+    if (error) error.textContent = 'Выберите другой день';
+    return;
+  }
+  if (targetDate < today) {
+    if (error) error.textContent = 'Можно перенести только на сегодня или будущую дату';
+    return;
+  }
+  const result = moveWorkout(sourceDate, targetDate);
+  if (!result.ok) {
+    if (error) error.textContent = result.error || 'Не удалось перенести тренировку';
+    return;
+  }
+  closeSportMoveDialog();
+  toast(`Тренировка перенесена на ${formatSportDate(targetDate)}`, 'success', 3200);
+}
+
+/* ===== Спорт: напоминания .ics ===== */
+function icsEscape(value) {
+  return String(value === undefined || value === null ? '' : value)
+    .replace(/\\/g, '\\\\')
+    .replace(/\r?\n/g, '\\n')
+    .replace(/;/g, '\\;')
+    .replace(/,/g, '\\,');
+}
+function icsFold(line) {
+  const encoder = new TextEncoder();
+  if (encoder.encode(line).length <= 75) return [line];
+  const out = [];
+  let current = '';
+  let currentBytes = 0;
+  for (const ch of line) {
+    const size = encoder.encode(ch).length;
+    if (currentBytes + size > 75 && current) {
+      out.push(current);
+      current = ` ${ch}`;
+      currentBytes = 1 + size;
+    } else {
+      current += ch;
+      currentBytes += size;
+    }
+  }
+  if (current) out.push(current);
+  return out;
+}
+function icsUtcStamp(date) {
+  const pad = n => String(n).padStart(2, '0');
+  return `${date.getUTCFullYear()}${pad(date.getUTCMonth() + 1)}${pad(date.getUTCDate())}T${pad(date.getUTCHours())}${pad(date.getUTCMinutes())}${pad(date.getUTCSeconds())}Z`;
+}
+function icsLocalStamp(date) {
+  const pad = n => String(n).padStart(2, '0');
+  return `${date.getFullYear()}${pad(date.getMonth() + 1)}${pad(date.getDate())}T${pad(date.getHours())}${pad(date.getMinutes())}${pad(date.getSeconds())}`;
+}
+function parseSportTimeOnDate(dateKey, time) {
+  const [hours, minutes] = normalizeSportTime(time, DEFAULT_WORKOUT_TIME).split(':').map(Number);
+  const date = dateKeyToLocalDate(dateKey);
+  date.setHours(hours, minutes, 0, 0);
+  return date;
+}
+function nextDateKeyForWeekday(weekdayIndex) {
+  const today = localDateStamp();
+  const delta = (weekdayIndex - weekdayIndexFor(today) + 7) % 7;
+  return shiftDateKey(today, delta);
+}
+function buildWorkoutIcs() {
+  const lines = [
+    'BEGIN:VCALENDAR',
+    'VERSION:2.0',
+    'PRODID:-//Vocab Cards//Sport Schedule//RU',
+    'CALSCALE:GREGORIAN',
+    'METHOD:PUBLISH',
+    'X-WR-CALNAME:Тренировки'
+  ];
+  const stamp = icsUtcStamp(new Date());
+  const schedule = sport.schedule || defaultSportSchedule();
+  let count = 0;
+  for (let index = 0; index < 7; index += 1) {
+    const item = schedule[index];
+    if (!item || item.kind !== 'workout') continue;
+    const time = normalizeSportTime(item.time, DEFAULT_WORKOUT_TIME);
+    const title = firstText(item.title, 'Тренировка');
+    const start = parseSportTimeOnDate(nextDateKeyForWeekday(index), time);
+    const end = new Date(start.getTime() + 45 * MINUTE);
+    lines.push('BEGIN:VEVENT');
+    lines.push(`UID:workout-${index}@vocab-cards.local`);
+    lines.push(`DTSTAMP:${stamp}`);
+    lines.push(`DTSTART:${icsLocalStamp(start)}`);
+    lines.push(`DTEND:${icsLocalStamp(end)}`);
+    lines.push(`RRULE:FREQ=WEEKLY;BYDAY=${ICS_WEEKDAYS[index]}`);
+    lines.push(`SUMMARY:${icsEscape(`Тренировка: ${title}`)}`);
+    lines.push(`DESCRIPTION:${icsEscape(`Плановая тренировка (${SPORT_WEEKDAYS_SHORT[index]}, ${time}).`)}`);
+    lines.push('BEGIN:VALARM');
+    lines.push('ACTION:DISPLAY');
+    lines.push(`DESCRIPTION:${icsEscape(`Скоро тренировка: ${title}`)}`);
+    lines.push('TRIGGER:-PT10M');
+    lines.push('END:VALARM');
+    lines.push('END:VEVENT');
+    count += 1;
+  }
+  lines.push('END:VCALENDAR');
+  return { count, text: lines.flatMap(icsFold).join('\r\n') + '\r\n' };
+}
+function buildPlankIcs() {
+  const time = normalizeSportTime(sport.plankTime, DEFAULT_PLANK_TIME);
+  const start = parseSportTimeOnDate(localDateStamp(), time);
+  const end = new Date(start.getTime() + 2 * MINUTE);
+  const lines = [
+    'BEGIN:VCALENDAR',
+    'VERSION:2.0',
+    'PRODID:-//Vocab Cards//Sport Habits//RU',
+    'CALSCALE:GREGORIAN',
+    'METHOD:PUBLISH',
+    'X-WR-CALNAME:Планка',
+    'BEGIN:VEVENT',
+    'UID:plank-daily@vocab-cards.local',
+    `DTSTAMP:${icsUtcStamp(new Date())}`,
+    `DTSTART:${icsLocalStamp(start)}`,
+    `DTEND:${icsLocalStamp(end)}`,
+    'RRULE:FREQ=DAILY',
+    'SUMMARY:Утренняя планка 60 секунд',
+    `DESCRIPTION:${icsEscape(`Ежедневная планка 60 секунд. Напоминание на ${time}.`)}`,
+    'BEGIN:VALARM',
+    'ACTION:DISPLAY',
+    'DESCRIPTION:Пора делать планку — 60 секунд',
+    'TRIGGER:PT0M',
+    'END:VALARM',
+    'END:VEVENT',
+    'END:VCALENDAR'
+  ];
+  return lines.flatMap(icsFold).join('\r\n') + '\r\n';
+}
+function exportWorkoutIcs() {
+  const built = buildWorkoutIcs();
+  if (!built.count) {
+    toast('В расписании нет тренировочных дней', 'info', 3000);
+    return;
+  }
+  downloadBlob(new Blob([built.text], { type: 'text/calendar;charset=utf-8' }), `workouts-${localDateStamp()}.ics`);
+  toast('Файл .ics тренировок сохранён', 'success', 3000);
+}
+function exportPlankIcs() {
+  downloadBlob(new Blob([buildPlankIcs()], { type: 'text/calendar;charset=utf-8' }), `plank-${localDateStamp()}.ics`);
+  toast('Файл .ics планки сохранён', 'success', 3000);
 }
 
 /* ===== Экспорт ===== */
@@ -1721,17 +3812,19 @@ function downloadBlob(blob, filename) {
   window.setTimeout(() => URL.revokeObjectURL(url), 30000);
 }
 
-async function exportBackup() {
-  if (!cards.length) {
-    toast('Пока нечего сохранять — добавьте хотя бы одно слово', 'info');
-    return;
-  }
+function backupSettingsSnapshot() {
+  return {
+    theme: meta.theme,
+    autoSpeak: meta.autoSpeak === true,
+    trainingMode: meta.trainingMode === 'listening' ? 'listening' : 'normal'
+  };
+}
 
-  const filename = `vocab-backup-${localDateStamp()}.json`;
+function buildBackupPayload(options = {}) {
   const payload = {
     app: 'cards',
-    schema: 4,
-    version: 4,
+    schema: 5,
+    version: 5,
     exportedAt: new Date().toISOString(),
     count: cards.length,
     learnedCriterion: {
@@ -1739,13 +3832,29 @@ async function exportBackup() {
       minRepetition: LEARNED_MIN_REPETITION
     },
     cards,
-    activity: activityList()
+    activity: activityList(),
+    settings: backupSettingsSnapshot(),
+    sport: cloneSportData(sport)
   };
-  const blob = new Blob([JSON.stringify(payload, null, 2)], { type: 'application/json' });
+  if (Array.isArray(options.audioManifest)) payload.audio = options.audioManifest;
+  return payload;
+}
 
+function audioExtensionForMime(mime) {
+  const value = String(mime || '').toLowerCase();
+  if (value.includes('webm')) return 'webm';
+  if (value.includes('mp4') || value.includes('m4a')) return 'm4a';
+  if (value.includes('ogg')) return 'ogg';
+  if (value.includes('mpeg') || value.includes('mp3')) return 'mp3';
+  if (value.includes('wav')) return 'wav';
+  if (value.includes('aac')) return 'aac';
+  return 'bin';
+}
+
+async function saveExportBlob(blob, filename, mime, shareTitle, shareText) {
   let file = null;
   try {
-    file = new File([blob], filename, { type: 'application/json' });
+    file = new File([blob], filename, { type: mime });
   } catch {
     file = null;
   }
@@ -1759,23 +3868,82 @@ async function exportBackup() {
 
   if (canShareFiles) {
     try {
-      await navigator.share({
-        files: [file],
-        title: 'Резервная копия словаря',
-        text: `Карточки английских слов: ${wordCount(cards.length)}`
-      });
-      markBackupDone();
-      toast('Резервная копия сохранена', 'success');
-      return;
+      await navigator.share({ files: [file], title: shareTitle, text: shareText });
+      return 'shared';
     } catch (error) {
-      if (error && error.name === 'AbortError') return;
+      if (error && error.name === 'AbortError') return 'cancelled';
       // Если системное меню недоступно — скачиваем файл обычным способом.
     }
   }
 
   downloadBlob(blob, filename);
+  return 'downloaded';
+}
+
+async function exportBackup() {
+  const hasSport = sport && sport.days && Object.keys(sport.days).length > 0;
+  if (!cards.length && !hasSport) {
+    toast('Пока нечего сохранять — добавьте слова или отметьте тренировки', 'info');
+    return;
+  }
+
+  const filename = `vocab-backup-${localDateStamp()}.json`;
+  const payload = buildBackupPayload();
+  const blob = new Blob([JSON.stringify(payload, null, 2)], { type: 'application/json' });
+  const shareText = `Карточки: ${wordCount(cards.length)}${hasSport ? ', спорт и привычки' : ''}`;
+  const result = await saveExportBlob(blob, filename, 'application/json', 'Резервная копия словаря и спорта', shareText);
+  if (result === 'cancelled') return;
   markBackupDone();
-  toast(`Файл ${filename} сохранён`, 'success', 4000);
+  if (result === 'shared') toast('Резервная копия сохранена', 'success');
+  else toast(`Файл ${filename} сохранён`, 'success', 4000);
+}
+
+async function exportFullBackup() {
+  const zip = window.VocabZip;
+  if (!zip || typeof zip.createZip !== 'function') {
+    toast('Модуль ZIP не загружен — обновите страницу', 'error', 4000);
+    return;
+  }
+  try {
+    const records = (await getAllAudioRecords())
+      .filter(record => record && record.cardId !== undefined && record.blob)
+      .sort((a, b) => String(a.cardId).localeCompare(String(b.cardId)));
+    const entries = [];
+    const manifest = [];
+    records.forEach((record, index) => {
+      const mime = record.mime || record.blob.type || 'audio/webm';
+      const file = `audio/${index + 1}.${audioExtensionForMime(mime)}`;
+      manifest.push({
+        cardId: String(record.cardId),
+        file,
+        mime,
+        size: record.blob.size || asNumber(record.size),
+        duration: asNumber(record.duration),
+        startMs: Math.round(asNumber(record.startMs)),
+        endMs: Math.round(asNumber(record.endMs)),
+        source: record.source === 'record' ? 'record' : 'file',
+        fileName: record.fileName || '',
+        updatedAt: asNumber(record.updatedAt)
+      });
+      entries.push({ name: file, data: record.blob });
+    });
+    const payload = buildBackupPayload({ audioManifest: manifest });
+    entries.unshift({
+      name: 'backup.json',
+      data: new Blob([JSON.stringify(payload, null, 2)], { type: 'application/json' })
+    });
+    const zipBlob = await zip.createZip(entries);
+    const filename = `vocab-full-backup-${localDateStamp()}.zip`;
+    const shareText = `Слова, спорт и аудио: ${wordCount(cards.length)}, аудиофайлов: ${manifest.length}`;
+    const result = await saveExportBlob(zipBlob, filename, 'application/zip', 'Полная резервная копия', shareText);
+    if (result === 'cancelled') return;
+    markBackupDone();
+    toast(`Полная копия сохранена: ${manifest.length} ${plural(manifest.length, 'аудиофайл', 'аудиофайла', 'аудиофайлов')}`, 'success', 4000);
+  } catch (error) {
+    console.warn('Не удалось создать полную копию:', error);
+    const message = error && error.message ? error.message : 'неизвестная ошибка';
+    toast(`Не удалось создать архив: ${message}`, 'error', 4500);
+  }
 }
 
 /* ===== Импорт ===== */
@@ -1833,6 +4001,55 @@ function mergeCardLists(base, incoming) {
   return { cards: result, added, updated };
 }
 
+function normalizeImportedSettings(raw) {
+  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return null;
+  const theme = ['auto', 'light', 'dark'].includes(raw.theme) ? raw.theme : 'auto';
+  return {
+    theme,
+    autoSpeak: raw.autoSpeak === true,
+    trainingMode: raw.trainingMode === 'listening' ? 'listening' : 'normal'
+  };
+}
+
+function preparePendingImport(parsed, rawCards, fileName, audioRecords, hasAudioManifest) {
+  const imported = normalizeCards(rawCards);
+  if (!imported.length && !(parsed && parsed.sport)) throw new Error('empty');
+  const rawActivity = Array.isArray(parsed.activity) ? parsed.activity : [];
+  const importedActivity = normalizeActivityList(rawActivity);
+  const missingLearnedDates = rawActivity
+    .filter(item => item && typeof item === 'object' && !hasLearnedCount(item))
+    .map(item => String(item.date || ''))
+    .filter(isValidDateKey);
+  const importedSport = parsed.sport ? normalizeSportData(parsed.sport, null) : null;
+  return {
+    cards: imported,
+    total: rawCards.length,
+    fileName,
+    activity: importedActivity,
+    missingLearnedDates,
+    sport: importedSport,
+    settings: normalizeImportedSettings(parsed.settings),
+    audioRecords: Array.isArray(audioRecords) ? audioRecords : [],
+    hasAudioManifest: hasAudioManifest === true
+  };
+}
+
+function showImportDialog(data) {
+  pendingImport = data;
+  const parts = [`распознано ${cardCount(data.cards.length)} из ${data.total}`];
+  if (data.activity.length) parts.push(`дней активности: ${data.activity.length}`);
+  if (data.sport) parts.push(`дней спорта: ${Object.keys(data.sport.days).length}`);
+  if (data.hasAudioManifest) parts.push(`аудиофайлов: ${data.audioRecords.length}`);
+  $('#importSummary').textContent = `Файл «${data.fileName}»: ${parts.join(', ')}.`;
+  $('#importWarning').textContent = cards.length
+    ? `В текущей базе ${cardCount(cards.length)}. «Объединить» сохранит текущие настройки, расписание и напоминания, а совпадения обновит по более свежим данным. «Перезаписать» заменит базу данными из файла.`
+    : 'Текущая база пуста. «Объединить» и «Перезаписать» дадут почти одинаковый результат.';
+  const dialog = $('#importDialog');
+  stopPlayback();
+  if (dialog.open) dialog.close();
+  dialog.showModal();
+}
+
 async function handleImportFile(file) {
   if (!file) return;
   if (file.size > 10 * 1024 * 1024) {
@@ -1847,34 +4064,73 @@ async function handleImportFile(file) {
       ? parsed
       : (parsed && Array.isArray(parsed.cards) ? parsed.cards : null);
     if (!rawCards) throw new Error('bad-format');
-
-    const imported = normalizeCards(rawCards);
-    if (!imported.length) throw new Error('empty');
-    const rawActivity = Array.isArray(parsed.activity) ? parsed.activity : [];
-    const importedActivity = normalizeActivityList(rawActivity);
-    const missingLearnedDates = rawActivity
-      .filter(item => item && typeof item === 'object' && !hasLearnedCount(item))
-      .map(item => String(item.date || ''))
-      .filter(isValidDateKey);
-
-    pendingImport = {
-      cards: imported,
-      total: rawCards.length,
-      fileName: file.name,
-      activity: importedActivity,
-      missingLearnedDates
-    };
-    const activityNote = importedActivity.length ? `, дней активности: ${importedActivity.length}` : '';
-    $('#importSummary').textContent = `Файл «${file.name}»: распознано ${cardCount(imported.length)} из ${rawCards.length}${activityNote}.`;
-    $('#importWarning').textContent = cards.length
-      ? `В текущей базе ${cardCount(cards.length)}. При объединении совпадения обновятся по более свежему прогрессу.`
-      : 'Текущая база пуста.';
-    const dialog = $('#importDialog');
-    stopSpeaking();
-    if (dialog.open) dialog.close();
-    dialog.showModal();
+    const data = preparePendingImport(parsed, rawCards, file.name, [], false);
+    if (!data.cards.length && !data.sport) throw new Error('empty');
+    showImportDialog(data);
   } catch (error) {
     toast('Не удалось прочитать файл. Нужен JSON, созданный этим приложением.', 'error', 5000);
+  }
+}
+
+function buildAudioRecordsFromZip(parsed, files) {
+  const manifest = parsed && Array.isArray(parsed.audio) ? parsed.audio : [];
+  const records = [];
+  for (const entry of manifest) {
+    if (!entry || typeof entry !== 'object') continue;
+    const cardId = entry.cardId === undefined || entry.cardId === null ? '' : String(entry.cardId);
+    const file = String(entry.file || '');
+    if (!cardId || !file) continue;
+    const bytes = files.get(file);
+    if (!bytes || !bytes.length) continue;
+    if (bytes.length > AUDIO_MAX_BYTES) continue;
+    const duration = asNumber(entry.duration);
+    if (!(duration > 0.05) || duration > AUDIO_MAX_SECONDS + 1) continue;
+    const mime = typeof entry.mime === 'string' && /^audio\//i.test(entry.mime) ? entry.mime : 'audio/webm';
+    let startMs = clamp(Math.round(asNumber(entry.startMs)), 0, Math.max(0, Math.round(duration * 1000) - 100));
+    let endMs = clamp(Math.round(asNumber(entry.endMs)) || Math.round(duration * 1000), startMs + 100, Math.round(duration * 1000));
+    if (endMs <= startMs) { startMs = 0; endMs = Math.round(duration * 1000); }
+    records.push({
+      cardId,
+      blob: new Blob([bytes], { type: mime }),
+      mime,
+      duration,
+      startMs,
+      endMs,
+      source: entry.source === 'record' ? 'record' : 'file',
+      fileName: typeof entry.fileName === 'string' ? entry.fileName.slice(0, 200) : '',
+      updatedAt: asNumber(entry.updatedAt) || Date.now()
+    });
+  }
+  return records;
+}
+
+async function handleImportZipFile(file) {
+  if (!file) return;
+  const zip = window.VocabZip;
+  if (!zip || typeof zip.readZip !== 'function') {
+    toast('Модуль ZIP не загружен — обновите страницу', 'error', 4000);
+    return;
+  }
+  if (file.size > 100 * 1024 * 1024) {
+    toast('Архив слишком большой (максимум 100 МБ)', 'error', 4000);
+    return;
+  }
+
+  try {
+    const files = await zip.readZip(file, { maxTotalBytes: 100 * 1024 * 1024 });
+    const backupBytes = files.get('backup.json');
+    if (!backupBytes) throw new Error('bad-format');
+    const parsed = JSON.parse(new TextDecoder('utf-8').decode(backupBytes));
+    const rawCards = parsed && Array.isArray(parsed.cards) ? parsed.cards : null;
+    if (!rawCards) throw new Error('bad-format');
+    const hasAudioManifest = !!parsed && Array.isArray(parsed.audio);
+    const audioRecords = hasAudioManifest ? buildAudioRecordsFromZip(parsed, files) : [];
+    const data = preparePendingImport(parsed, rawCards, file.name, audioRecords, hasAudioManifest);
+    if (!data.cards.length && !data.sport) throw new Error('empty');
+    showImportDialog(data);
+  } catch (error) {
+    console.warn('Не удалось прочитать ZIP-архив:', error);
+    toast('Не удалось прочитать архив. Нужен полный ZIP-бэкап, созданный этим приложением.', 'error', 5000);
   }
 }
 
@@ -1892,9 +4148,59 @@ function mergeImport() {
     backfillLearnedCounts(merged.backfillDates);
     persistActivityRecords(activityList(), { replace: true });
   }
+  if (data.sport) {
+    mergeSportData(data.sport);
+    saveSport();
+  }
+  if (data.audioRecords.length) {
+    importAudioRecordsWithMerge(data.audioRecords).catch(error => {
+      console.warn('Не удалось импортировать аудио:', error);
+      toast('Часть аудио не удалось сохранить на устройстве', 'error', 4000);
+    });
+  }
   afterBulkChange();
-  const activityNote = data.activity.length ? `, дней активности: ${data.activity.length}` : '';
-  toast(`Импорт: добавлено ${result.added}, обновлено ${result.updated}${activityNote}`, 'success', 4000);
+  const parts = [`добавлено ${result.added}`, `обновлено ${result.updated}`];
+  if (data.activity.length) parts.push(`дней активности: ${data.activity.length}`);
+  if (data.sport) parts.push(`дней спорта: ${Object.keys(data.sport.days).length}`);
+  if (data.audioRecords.length) parts.push(`аудио: ${data.audioRecords.length}`);
+  toast(`Импорт: ${parts.join(', ')}`, 'success', 4000);
+}
+
+async function importAudioRecordsWithMerge(incoming) {
+  const validIds = new Set(cards.map(card => String(card.id)));
+  const existing = new Map((await getAllAudioRecords()).map(record => [String(record.cardId), record]));
+  let changed = false;
+  let failed = false;
+  for (const record of incoming) {
+    if (!validIds.has(String(record.cardId))) continue;
+    const current = existing.get(String(record.cardId));
+    if (current && asNumber(record.updatedAt) <= asNumber(current.updatedAt)) continue;
+    try {
+      await putAudioRecord(record);
+      changed = true;
+    } catch (error) {
+      console.warn('Не удалось сохранить аудио карточки:', error);
+      failed = true;
+    }
+  }
+  if (changed) {
+    if (current && hasCustomAudio(current)) preloadAudioForCard(current);
+    updateTrainingModeUI();
+    if (!$('#view-cards').hidden) renderList();
+  }
+  if (failed) toast('Часть аудио не поместилась в хранилище устройства', 'error', 4500);
+}
+
+async function applyAudioReplacement(records) {
+  const validIds = new Set(cards.map(card => String(card.id)));
+  try {
+    await replaceAudioRecords(records.filter(record => validIds.has(String(record.cardId))));
+    return true;
+  } catch (error) {
+    console.warn('Не удалось заменить аудио:', error);
+    toast('Не удалось обновить аудио на устройстве', 'error', 4000);
+    return false;
+  }
 }
 
 function replaceImport() {
@@ -1902,18 +4208,40 @@ function replaceImport() {
   const data = pendingImport;
   pendingImport = null;
   $('#importDialog').close();
+  const sportNote = data.sport ? ' Расписание, спорт и привычки тоже будут заменены.' : '';
+  const audioNote = data.hasAudioManifest ? ' Аудиофайлы будут заменены данными из архива.' : ' Аудио карточек для оставшихся слов сохранится.';
   openConfirm(
     'Перезаписать базу?',
-    `Текущие карточки (${cardCount(cards.length)}) будут заменены данными из файла (${cardCount(data.cards.length)}). Рекомендуем сначала сохранить копию.`,
+    `Текущие карточки (${cardCount(cards.length)}) будут заменены данными из файла (${cardCount(data.cards.length)}).${sportNote}${audioNote} Рекомендуем сначала сохранить копию.`,
     'Перезаписать',
-    () => {
+    async () => {
       cards = data.cards.map(card => ({ ...card }));
+      saveCards();
       if (data.activity.length) {
         replaceActivityRecords(data.activity);
         backfillLearnedCounts(new Set(data.missingLearnedDates || []));
         persistActivityRecords(activityList(), { replace: true });
       }
-      saveCards();
+      // Аудио заменяем до применения настроек, чтобы новый режим «Аудирование»
+      // и автоозвучивание учитывали аудио из архива, даже если раньше аудио не было.
+      let audioRecords = data.audioRecords;
+      if (!data.hasAudioManifest) {
+        try { audioRecords = await getAllAudioRecords(); } catch { audioRecords = []; }
+      }
+      await applyAudioReplacement(audioRecords);
+      if (data.settings) {
+        meta.theme = data.settings.theme;
+        const audioReady = canUseAnyAudio();
+        meta.autoSpeak = data.settings.autoSpeak === true && audioReady;
+        meta.trainingMode = (data.settings.trainingMode === 'listening' && audioReady) ? 'listening' : 'normal';
+        saveMeta();
+      }
+      if (data.sport) {
+        sport = normalizeSportData(data.sport, null);
+        saveSport();
+        scheduleEditorBuilt = false;
+        scheduleEditorDirty = false;
+      }
       afterBulkChange();
       toast(`База заменена: ${cardCount(cards.length)}`, 'success', 3500);
     },
@@ -1925,6 +4253,8 @@ function afterBulkChange() {
   current = null;
   queue = [];
   sessionRated = 0;
+  scheduleEditorBuilt = false;
+  scheduleEditorDirty = false;
   updateAll();
   if (!$('#view-study').hidden) startStudy(studyMode);
 }
@@ -1974,18 +4304,18 @@ function bindEvents() {
   $('#card')?.addEventListener('click', flipCard);
   $('#speakFrontBtn')?.addEventListener('click', event => {
     event.stopPropagation();
-    if (current) speakWord(current.front);
+    if (current) playCardAudio(current);
   });
   $('#speakBackBtn')?.addEventListener('click', event => {
     event.stopPropagation();
-    if (current) speakWord(current.front);
+    if (current) playCardAudio(current);
   });
   $('#listenFront')?.addEventListener('click', event => event.stopPropagation());
   $('#listenPlayBtn')?.addEventListener('click', event => {
     event.stopPropagation();
     if (!current) return;
     autoSpokenForCard = true;
-    speakWord(current.front);
+    playCardAudio(current);
   });
   $('#listenFront')?.addEventListener('submit', event => {
     event.preventDefault();
@@ -2007,12 +4337,12 @@ function bindEvents() {
     setAutoSpeak(event.target.checked);
   });
 
+  const unlockOptions = { capture: true, passive: true };
+  document.addEventListener('pointerdown', handlePlaybackUnlock, unlockOptions);
+  document.addEventListener('touchstart', handlePlaybackUnlock, unlockOptions);
+  document.addEventListener('keydown', handlePlaybackUnlock, unlockOptions);
+  document.addEventListener('click', handlePlaybackUnlock, unlockOptions);
   if (speechSupported) {
-    const unlockOptions = { capture: true, passive: true };
-    document.addEventListener('pointerdown', handleSpeechUnlock, unlockOptions);
-    document.addEventListener('touchstart', handleSpeechUnlock, unlockOptions);
-    document.addEventListener('keydown', handleSpeechUnlock, unlockOptions);
-    document.addEventListener('click', handleSpeechUnlock, unlockOptions);
     refreshSpeechVoices();
     try {
       window.speechSynthesis.addEventListener('voiceschanged', refreshSpeechVoices);
@@ -2089,7 +4419,76 @@ function bindEvents() {
     $('#importDialog').close();
   });
 
-  ['wordDialog', 'confirmDialog', 'importDialog'].forEach(id => {
+  $('#exportZipBtn')?.addEventListener('click', exportFullBackup);
+  $('#importZipBtn')?.addEventListener('click', () => $('#importZipInput')?.click());
+  $('#importZipInput')?.addEventListener('change', async event => {
+    const input = event.target;
+    const file = input.files && input.files[0];
+    input.value = '';
+    if (file) await handleImportZipFile(file);
+  });
+
+  /* Аудио в форме карточки */
+  $('#audioRecordBtn')?.addEventListener('click', () => { startAudioRecording(); });
+  $('#audioStopBtn')?.addEventListener('click', () => { stopAudioRecording(); });
+  $('#audioPreviewBtn')?.addEventListener('click', () => { previewAudioDraft(); });
+  $('#audioDeleteBtn')?.addEventListener('click', () => { deleteAudioDraft(); });
+  $('#audioFileInput')?.addEventListener('change', async event => {
+    const input = event.target;
+    const file = input.files && input.files[0];
+    input.value = '';
+    if (file) await handleAudioFileSelected(file);
+  });
+  $('#audioTrimStart')?.addEventListener('change', updateAudioTrimFromInputs);
+  $('#audioTrimEnd')?.addEventListener('change', updateAudioTrimFromInputs);
+  $('#wordDialog')?.addEventListener('close', () => {
+    const dialog = $('#wordDialog');
+    if (dialog && dialog.open) return;
+    cleanupAudioDialog();
+    editingId = null;
+    newCardId = null;
+  });
+
+  /* Спорт и привычки */
+  $$('#moreTabs [data-more-tab]').forEach(button => {
+    button.addEventListener('click', () => setMoreTab(button.dataset.moreTab));
+  });
+  $('#sportTodayNote')?.addEventListener('input', event => setSportNote(localDateStamp(), event.target.value));
+  $('#sportTodayStretch')?.addEventListener('change', event => setSportHabit(localDateStamp(), 'stretch', event.target.checked));
+  $('#sportTodayPlank')?.addEventListener('change', event => setSportHabit(localDateStamp(), 'plank', event.target.checked));
+  $('#plankTimerToggle')?.addEventListener('click', togglePlankTimer);
+  $('#plankTimerReset')?.addEventListener('click', resetPlankTimer);
+  $('#sportCalPrev')?.addEventListener('click', () => shiftSportMonth(-1));
+  $('#sportCalNext')?.addEventListener('click', () => shiftSportMonth(1));
+  $('#sportCalGrid')?.addEventListener('click', event => {
+    const cell = event.target instanceof Element ? event.target.closest('[data-sport-date]') : null;
+    if (!cell) return;
+    selectSportDate(cell.dataset.sportDate);
+  });
+  $('#sportScheduleSave')?.addEventListener('click', saveScheduleFromEditor);
+  $('#plankReminderTime')?.addEventListener('change', event => {
+    const value = normalizeSportTime(event.target.value, '');
+    if (!value) {
+      event.target.value = sport.plankTime || DEFAULT_PLANK_TIME;
+      return;
+    }
+    sport.plankTime = value;
+    saveSport();
+    event.target.value = value;
+    toast(`Время напоминания о планке: ${value}`, 'success', 2400);
+  });
+  $('#exportWorkoutIcsBtn')?.addEventListener('click', exportWorkoutIcs);
+  $('#exportPlankIcsBtn')?.addEventListener('click', exportPlankIcs);
+  $('#sportMoveConfirm')?.addEventListener('click', confirmSportMove);
+  $('#sportMoveCancel')?.addEventListener('click', closeSportMoveDialog);
+  $('#sportMoveClose')?.addEventListener('click', closeSportMoveDialog);
+  $('#sportMoveDate')?.addEventListener('change', () => {
+    const error = $('#sportMoveError');
+    if (error) error.textContent = '';
+  });
+  $('#sportMoveDialog')?.addEventListener('close', () => { sportMoveContext = null; });
+
+  ['wordDialog', 'confirmDialog', 'importDialog', 'sportMoveDialog'].forEach(id => {
     const dialog = document.getElementById(id);
     if (!dialog) return;
     dialog.addEventListener('click', event => {
@@ -2130,14 +4529,16 @@ function bindEvents() {
 
   document.addEventListener('visibilitychange', () => {
     if (document.hidden) {
-      stopSpeaking();
+      stopPlayback();
       return;
     }
     const dayChanged = refreshDayState();
+    if (plankTimerRunning) plankTimerTick();
     updateStats();
     renderSettings();
     updateBackupBanner();
     renderStreak();
+    renderSport();
     if (!$('#view-study').hidden && (dayChanged || !current) && $$('dialog[open]').length === 0) startStudy(studyMode);
   });
 }
@@ -2159,7 +4560,9 @@ function registerServiceWorker() {
 
 /* ===== Запуск ===== */
 async function init() {
+  await loadAudioIndex();
   loadData();
+  loadSport();
   await loadActivity();
   bindEvents();
   applyTheme();
@@ -2167,6 +4570,7 @@ async function init() {
   renderSettings();
   updateBackupBanner();
   renderStreak();
+  renderSport();
   registerServiceWorker();
 
   const params = new URLSearchParams(window.location.search);
@@ -2174,8 +4578,10 @@ async function init() {
   if (tab === 'add') {
     showTab('study');
     window.setTimeout(() => openWordDialog(), 120);
-  } else if (tab === 'cards' || tab === 'settings') {
-    showTab(tab);
+  } else if (tab === 'cards') {
+    showTab('cards');
+  } else if (tab === 'settings' || tab === 'sport') {
+    showTab('settings', { moreTab: tab === 'sport' ? 'sport' : 'words' });
   } else {
     showTab('study');
   }
