@@ -1,6 +1,6 @@
 // Офлайн-кэш. При изменении файлов увеличьте версию в CACHE и ASSET_VERSION.
-const CACHE = 'cards-v13';
-const ASSET_VERSION = '2.5';
+const CACHE = 'poglyad-v14';
+const ASSET_VERSION = '2.6';
 const ASSETS = [
   './',
   './index.html',
@@ -25,12 +25,9 @@ self.addEventListener('install', event => {
 self.addEventListener('activate', event => {
   event.waitUntil((async () => {
     const keys = await caches.keys();
-    const hadOldCache = keys.some(key => key.startsWith('cards-') && key !== CACHE);
-    await Promise.all(
-      keys
-        .filter(key => key.startsWith('cards-') && key !== CACHE)
-        .map(key => caches.delete(key))
-    );
+    const isOwnCache = key => (key.startsWith('poglyad-') || key.startsWith('cards-')) && key !== CACHE;
+    const hadOldCache = keys.some(isOwnCache);
+    await Promise.all(keys.filter(isOwnCache).map(key => caches.delete(key)));
     await self.clients.claim();
     if (hadOldCache) {
       // После обновления перезагружаем открытые окна, чтобы HTML, CSS и JS были одной версии.

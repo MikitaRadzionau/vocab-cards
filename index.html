@@ -3,7 +3,7 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
-<meta name="description" content="Офлайн-тренажёр английских слов с интервальным повторением и резервными копиями.">
+<meta name="description" content="Poglyad — офлайн-тренажёр английских слов, спорт, привычки и дневник веса.">
 <meta name="color-scheme" content="light dark">
 <meta name="theme-color" content="#eef2f7" id="themeColorMeta">
 <script>
@@ -23,17 +23,17 @@
 <meta name="mobile-web-app-capable" content="yes">
 <meta name="apple-mobile-web-app-capable" content="yes">
 <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
-<meta name="apple-mobile-web-app-title" content="Слова">
+<meta name="apple-mobile-web-app-title" content="Poglyad">
 <link rel="manifest" href="./manifest.webmanifest">
 <link rel="icon" type="image/png" sizes="192x192" href="./icons/icon-192.png">
 <link rel="apple-touch-icon" href="./icons/icon-192.png">
-<link rel="stylesheet" href="./style.css?v=2.5">
-<title>Слова — карточки английского</title>
+<link rel="stylesheet" href="./style.css?v=2.6">
+<title>Poglyad — слова, спорт и вес</title>
 </head>
 <body>
 <header class="app-header">
   <div class="brand">
-    <h1>Слова</h1>
+    <h1>Poglyad</h1>
     <p class="header-meta"><span id="headerMeta">Офлайн-тренажёр</span><span id="streakBadge" class="streak-badge" hidden></span></p>
   </div>
   <div class="header-mark" aria-hidden="true">A<span>a</span></div>
@@ -251,6 +251,100 @@
         </div>
       </div>
 
+      <h2>Вес и замеры</h2>
+      <div class="panel weight-panel" id="weightPanel">
+        <div id="weightSummary" class="weight-summary" aria-live="polite"></div>
+        <p id="weightPlanHint" class="weight-plan"></p>
+
+        <div class="segmented weight-periods" id="weightPeriods" role="group" aria-label="Период графика веса">
+          <button type="button" data-weight-period="2w" aria-pressed="false">2 нед.</button>
+          <button type="button" data-weight-period="month" class="active" aria-pressed="true">Месяц</button>
+          <button type="button" data-weight-period="3m" aria-pressed="false">3 мес.</button>
+          <button type="button" data-weight-period="all" aria-pressed="false">Всё</button>
+        </div>
+
+        <div id="weightChartWrap" class="weight-chart-wrap">
+          <svg id="weightChart" class="weight-chart" xmlns="http://www.w3.org/2000/svg" role="group" aria-label="График веса"></svg>
+          <p id="weightChartEmpty" class="weight-chart-empty" hidden></p>
+        </div>
+        <div id="weightLegend" class="weight-legend" aria-hidden="true"></div>
+        <div id="weightPointInfo" class="weight-point-info" aria-live="polite" hidden></div>
+
+        <form id="weightForm" class="weight-form" novalidate autocomplete="off">
+          <div class="weight-form-head">
+            <strong id="weightFormTitle">Записать вес</strong>
+            <button type="button" id="weightCancelEdit" class="btn small ghost" hidden>Отмена</button>
+          </div>
+          <div class="weight-form-row">
+            <label class="field compact-field" for="weightInput">Вес, кг *
+              <input id="weightInput" type="text" inputmode="decimal" autocomplete="off" placeholder="78,4" required>
+            </label>
+            <label class="field compact-field" for="weightDateInput">Дата *
+              <input id="weightDateInput" type="date" required>
+            </label>
+          </div>
+          <p id="weightFormHint" class="hint-text weight-form-hint"></p>
+          <details class="weight-measurements" id="weightNoteDetails">
+            <summary>Заметка <span class="weight-optional">необязательно</span></summary>
+            <label class="field compact-field" for="weightNoteInput">Текст заметки
+              <input id="weightNoteInput" type="text" maxlength="200" placeholder="Например, утром натощак">
+            </label>
+          </details>
+          <details class="weight-measurements" id="weightMeasurements">
+            <summary>Замеры объёмов, см <span class="weight-optional">необязательно</span></summary>
+            <div class="weight-measure-grid">
+              <label class="field compact-field" for="weightWaistInput">Талия
+                <input id="weightWaistInput" type="text" inputmode="decimal" autocomplete="off" placeholder="80">
+              </label>
+              <label class="field compact-field" for="weightChestInput">Грудь
+                <input id="weightChestInput" type="text" inputmode="decimal" autocomplete="off" placeholder="100">
+              </label>
+              <label class="field compact-field" for="weightHipsInput">Бёдра
+                <input id="weightHipsInput" type="text" inputmode="decimal" autocomplete="off" placeholder="95">
+              </label>
+              <label class="field compact-field" for="weightNeckInput">Шея
+                <input id="weightNeckInput" type="text" inputmode="decimal" autocomplete="off" placeholder="38">
+              </label>
+            </div>
+          </details>
+          <p id="weightFormError" class="form-error" role="alert"></p>
+          <button type="submit" id="weightSaveBtn" class="btn primary block">Записать</button>
+        </form>
+
+        <details class="weight-settings" id="weightSettings">
+          <summary>Настройки взвешиваний</summary>
+          <label class="field compact-field" for="weightTargetInput">Целевой вес, кг
+            <input id="weightTargetInput" type="text" inputmode="decimal" autocomplete="off" placeholder="например, 75">
+          </label>
+          <p class="setting-label weight-setting-label">Контрольные взвешивания</p>
+          <div class="segmented weight-mode" id="weightMode" role="group" aria-label="Режим контрольных взвешиваний">
+            <button type="button" data-weight-mode="daily" aria-pressed="false">Каждый день</button>
+            <button type="button" data-weight-mode="every_3_days" aria-pressed="false">Раз в 3 дня</button>
+            <button type="button" data-weight-mode="weekly" aria-pressed="false">Раз в неделю</button>
+          </div>
+          <label class="field compact-field" id="weightWeekdayField" for="weightWeekday">День недели для взвешивания
+            <select id="weightWeekday">
+              <option value="1">Понедельник</option>
+              <option value="2">Вторник</option>
+              <option value="3">Среда</option>
+              <option value="4">Четверг</option>
+              <option value="5">Пятница</option>
+              <option value="6">Суббота</option>
+              <option value="0">Воскресенье</option>
+            </select>
+          </label>
+          <p id="weightModeHint" class="hint-text"></p>
+        </details>
+
+        <div class="weight-log-head">
+          <strong>История взвешиваний</strong>
+          <span id="weightLogCount" class="muted"></span>
+        </div>
+        <ul id="weightLogList" class="weight-log-list"></ul>
+        <p id="weightLogEmpty" class="weight-empty" hidden>Пока нет записей. Внесите первый вес в форме выше.</p>
+        <button type="button" id="weightShowAll" class="btn secondary block" hidden>Показать все записи</button>
+      </div>
+
       <h2>Календарь и серии</h2>
       <div class="panel">
         <div class="streak-grid sport-streak-grid">
@@ -312,7 +406,7 @@
       <button type="button" id="exportZipBtn" class="btn secondary block">Полная копия с аудио (.zip)</button>
       <button type="button" id="importZipBtn" class="btn secondary block">Импортировать полную копию (.zip)</button>
       <input type="file" id="importZipInput" accept=".zip,application/zip" hidden>
-      <p class="hint-text">JSON — быстрая копия слов, настроек, истории повторений и спорта без аудиофайлов. ZIP — полная копия вместе с записанным и загруженным аудио. На телефоне откроется системное меню «Поделиться», и файл можно сохранить в «Файлы», облако или мессенджер.</p>
+      <p class="hint-text">JSON — быстрая копия слов, настроек, истории повторений, спорта и дневника веса без аудиофайлов. ZIP — полная копия вместе с записанным и загруженным аудио. Старые копии тоже импортируются. На телефоне откроется системное меню «Поделиться», и файл можно сохранить в «Файлы», облако или мессенджер.</p>
     </div>
 
     <h2>Оформление</h2>
@@ -329,7 +423,7 @@
       <button type="button" id="installBtn" class="btn secondary block" hidden>Установить на устройство</button>
       <p class="muted small-text">Работает офлайн. Данные хранятся только на этом устройстве — делайте резервные копии.</p>
       <p class="muted small-text">На iPhone установка: «Поделиться» → «На экран „Домой“».</p>
-      <p class="muted small-text">Версия 2.5 · аудио для карточек и спорт с привычками</p>
+      <p class="muted small-text">Версия 2.6 · Poglyad: слова, спорт, привычки и дневник веса</p>
     </div>
   </section>
 </main>
@@ -427,7 +521,7 @@
 <div id="toastHost" class="toast-host" aria-live="polite" aria-atomic="true"></div>
 
 <noscript><p class="noscript">Для работы приложения нужен JavaScript.</p></noscript>
-<script src="./backup-zip.js?v=2.5"></script>
-<script src="./app.js?v=2.5"></script>
+<script src="./backup-zip.js?v=2.6"></script>
+<script src="./app.js?v=2.6"></script>
 </body>
 </html>

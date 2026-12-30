@@ -1,8 +1,8 @@
 {
   "id": "./",
-  "name": "Слова — карточки английского",
-  "short_name": "Слова",
-  "description": "Офлайн-тренажёр английских слов с интервальным повторением и резервными копиями.",
+  "name": "Poglyad",
+  "short_name": "Poglyad",
+  "description": "Poglyad — офлайн-тренажёр английских слов, спорт, привычки и дневник веса с резервными копиями.",
   "start_url": "./index.html",
   "scope": "./",
   "display": "standalone",
@@ -37,7 +37,7 @@
     {
       "name": "Спорт на сегодня",
       "short_name": "Спорт",
-      "description": "Открыть тренировку, планку и привычки",
+      "description": "Открыть тренировку, планку, привычки и дневник веса",
       "url": "./index.html?tab=sport",
       "icons": [{ "src": "./icons/icon-192.png", "sizes": "192x192", "type": "image/png" }]
     }

@@ -18,6 +18,33 @@ const MEDIA_STORE = 'audio';
 const MEDIA_DB_VERSION = 1;
 const SPORT_KEY = 'cards-sport-v1';
 const SPORT_VERSION = 1;
+const HEALTH_KEY = 'cards-health-v1';
+const HEALTH_VERSION = 1;
+const BACKUP_APP = 'poglyad';
+const WEIGHT_CHECKPOINT_MODES = ['daily', 'every_3_days', 'weekly'];
+const WEIGHT_MODE_LABELS = {
+  daily: 'Каждый день',
+  every_3_days: 'Раз в 3 дня',
+  weekly: 'Раз в неделю'
+};
+const WEIGHT_PERIOD_DAYS = { '2w': 14, month: 30, '3m': 90 };
+const WEIGHT_PERIOD_LABELS = { '2w': '2 недели', month: 'месяц', '3m': '3 месяца', all: 'всё время' };
+const DEFAULT_HEALTH_SETTINGS = { weightCheckpointMode: 'weekly', checkpointDayOfWeek: 1, targetWeight: null };
+const WEIGHT_MIN = 20;
+const WEIGHT_MAX = 400;
+const MEASUREMENT_MIN = 0;
+const MEASUREMENT_MAX = 300;
+const WEIGHT_NOTE_MAX = 200;
+const WEIGHT_SOURCE_NOTE_MAX = 500;
+const WEIGHT_LOG_PREVIEW = 10;
+const MEASUREMENT_FIELDS = [
+  { key: 'waist', label: 'Талия' },
+  { key: 'chest', label: 'Грудь' },
+  { key: 'hips', label: 'Бёдра' },
+  { key: 'neck', label: 'Шея' }
+];
+const WEIGHT_MONTHS_SHORT = ['янв', 'фев', 'мар', 'апр', 'мая', 'июн', 'июл', 'авг', 'сен', 'окт', 'ноя', 'дек'];
+const SVG_NS = 'http://www.w3.org/2000/svg';
 const AUDIO_MAX_SECONDS = 15;
 const AUDIO_MAX_BYTES = 2 * 1024 * 1024;
 const AUDIO_MIN_TRIM = 0.2;
@@ -131,6 +158,13 @@ let scheduleEditorBuilt = false;
 let scheduleEditorDirty = false;
 let lastAppBadgeCount = -1;
 let savingWord = false;
+let health = createDefaultHealthData();
+let weightPeriod = 'month';
+let weightShowAll = false;
+let editingWeightId = null;
+let weightSelectedPointId = null;
+let weightResizeTimer = null;
+let weightFormToday = '';
 
 /* ===== Утилиты ===== */
 function storageGet(key) {
@@ -3042,6 +3076,1003 @@ function mergeSportData(incoming) {
   }
 }
 
+/* ===== Вес и замеры: данные ===== */
+function roundToTenth(value) {
+  return Math.round(asNumber(value) * 10) / 10;
+}
+function createDefaultHealthData() {
+  return {
+    version: HEALTH_VERSION,
+    settings: { ...DEFAULT_HEALTH_SETTINGS },
+    weightLogs: [],
+    updatedAt: 0
+  };
+}
+function normalizeHealthSettings(raw) {
+  const src = raw && typeof raw === 'object' && !Array.isArray(raw) ? raw : {};
+  const mode = WEIGHT_CHECKPOINT_MODES.includes(src.weightCheckpointMode)
+    ? src.weightCheckpointMode
+    : DEFAULT_HEALTH_SETTINGS.weightCheckpointMode;
+  let dow = Number(src.checkpointDayOfWeek);
+  if (!Number.isInteger(dow) || dow < 0 || dow > 6) dow = DEFAULT_HEALTH_SETTINGS.checkpointDayOfWeek;
+  let targetWeight = null;
+  if (src.targetWeight !== undefined && src.targetWeight !== null && src.targetWeight !== '') {
+    const n = Number(String(src.targetWeight).trim().replace(',', '.'));
+    if (Number.isFinite(n) && n >= WEIGHT_MIN && n <= WEIGHT_MAX) targetWeight = roundToTenth(n);
+  }
+  return { weightCheckpointMode: mode, checkpointDayOfWeek: dow, targetWeight };
+}
+function normalizeWeightMeasurements(raw) {
+  const out = {};
+  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return out;
+  for (const field of MEASUREMENT_FIELDS) {
+    const value = raw[field.key];
+    if (value === undefined || value === null || value === '') continue;
+    const n = Number(String(value).trim().replace(',', '.'));
+    if (!Number.isFinite(n) || n < MEASUREMENT_MIN || n > MEASUREMENT_MAX) continue;
+    out[field.key] = roundToTenth(n);
+  }
+  return out;
+}
+function normalizeWeightLog(raw) {
+  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return null;
+  const date = typeof raw.date === 'string' ? raw.date.trim() : '';
+  if (!isValidDateKey(date) || date > localDateStamp()) return null;
+  const weightRaw = typeof raw.weight === 'string' ? raw.weight.trim().replace(',', '.') : raw.weight;
+  if (weightRaw === '' || weightRaw === null || weightRaw === undefined) return null;
+  const weight = Number(weightRaw);
+  if (!Number.isFinite(weight) || weight < WEIGHT_MIN || weight > WEIGHT_MAX) return null;
+  return {
+    id: firstText(raw.id, `weight:${date}`).slice(0, 120),
+    date,
+    weight: roundToTenth(weight),
+    isCheckpoint: raw.isCheckpoint === true,
+    measurements: normalizeWeightMeasurements(raw.measurements),
+    note: String(raw.note === undefined || raw.note === null ? '' : raw.note).replace(/\r\n/g, '\n').trim().slice(0, WEIGHT_NOTE_MAX),
+    updatedAt: Math.max(0, Math.round(asNumber(raw.updatedAt)))
+  };
+}
+function recomputeHealthCheckpoints(data = health) {
+  const logs = Array.isArray(data.weightLogs) ? data.weightLogs : [];
+  const mode = data.settings.weightCheckpointMode;
+  if (mode === 'daily') {
+    logs.forEach(log => { log.isCheckpoint = true; });
+    return;
+  }
+  if (mode === 'weekly') {
+    const dow = data.settings.checkpointDayOfWeek;
+    logs.forEach(log => { log.isCheckpoint = dateKeyToLocalDate(log.date).getDay() === dow; });
+    return;
+  }
+  let lastCheckpoint = null;
+  for (const log of logs) {
+    if (!lastCheckpoint || weightDayDiff(lastCheckpoint, log.date) >= 3) {
+      log.isCheckpoint = true;
+      lastCheckpoint = log.date;
+    } else {
+      log.isCheckpoint = false;
+    }
+  }
+}
+function normalizeHealthData(raw) {
+  const src = raw && typeof raw === 'object' && !Array.isArray(raw) ? raw : {};
+  const settings = normalizeHealthSettings(src.settings && typeof src.settings === 'object' && !Array.isArray(src.settings) ? src.settings : src);
+  const byDate = new Map();
+  for (const item of Array.isArray(src.weightLogs) ? src.weightLogs : []) {
+    const log = normalizeWeightLog(item);
+    if (!log) continue;
+    const prev = byDate.get(log.date);
+    if (!prev || log.updatedAt >= prev.updatedAt) byDate.set(log.date, log);
+  }
+  const logs = [...byDate.values()].sort((a, b) => a.date.localeCompare(b.date));
+  const usedIds = new Set();
+  for (const log of logs) {
+    const base = log.id || `weight:${log.date}`;
+    let id = base;
+    let n = 1;
+    while (usedIds.has(id)) {
+      n += 1;
+      id = `${base}#${n}`;
+    }
+    usedIds.add(id);
+    log.id = id;
+  }
+  const data = {
+    version: HEALTH_VERSION,
+    settings,
+    weightLogs: logs,
+    updatedAt: Math.max(0, Math.round(asNumber(src.updatedAt)))
+  };
+  recomputeHealthCheckpoints(data);
+  return data;
+}
+function cloneHealthData(data) {
+  return JSON.parse(JSON.stringify({
+    version: HEALTH_VERSION,
+    settings: data.settings,
+    weightLogs: data.weightLogs,
+    updatedAt: data.updatedAt
+  }));
+}
+function loadHealth() {
+  const raw = parseJSON(storageGet(HEALTH_KEY), null);
+  health = normalizeHealthData(raw);
+}
+function saveHealth() {
+  recomputeHealthCheckpoints();
+  health.updatedAt = Date.now();
+  const ok = storageSet(HEALTH_KEY, JSON.stringify(health));
+  if (!ok) toast('Не удалось сохранить данные веса на устройстве', 'error', 4000);
+  return ok;
+}
+function weightDayDiff(fromKey, toKey) {
+  return Math.round((dateKeyToLocalDate(toKey).getTime() - dateKeyToLocalDate(fromKey).getTime()) / DAY);
+}
+function weightCount(n) {
+  return `${n} ${plural(n, 'запись', 'записи', 'записей')}`;
+}
+function formatWeightNumber(value) {
+  const n = Number(value);
+  return Number.isFinite(n) ? n.toFixed(1).replace('.', ',') : '—';
+}
+function formatWeightKg(value) {
+  return value !== null && value !== undefined && Number.isFinite(Number(value)) ? `${formatWeightNumber(value)} кг` : '—';
+}
+function formatWeightDelta(delta) {
+  if (delta === null || delta === undefined) return '—';
+  const n = roundToTenth(delta);
+  if (!Number.isFinite(n)) return '—';
+  if (n > 0) return `+${formatWeightNumber(n)} кг`;
+  if (n < 0) return `−${formatWeightNumber(Math.abs(n))} кг`;
+  return '0,0 кг';
+}
+function formatWeightInput(value) {
+  return value === null || value === undefined ? '' : String(roundToTenth(value));
+}
+function formatChartDate(dateKey, withYear = false) {
+  if (!isValidDateKey(dateKey)) return '';
+  const date = dateKeyToLocalDate(dateKey);
+  let text = `${date.getDate()} ${WEIGHT_MONTHS_SHORT[date.getMonth()]}`;
+  if (withYear && date.getFullYear() !== new Date().getFullYear()) text += ` ${date.getFullYear()}`;
+  return text;
+}
+function formatWeightDateLong(dateKey) {
+  if (!isValidDateKey(dateKey)) return '';
+  const date = dateKeyToLocalDate(dateKey);
+  const options = { weekday: 'short', day: 'numeric', month: 'long' };
+  if (date.getFullYear() !== new Date().getFullYear()) options.year = 'numeric';
+  return capitalize(date.toLocaleDateString('ru-RU', options));
+}
+function formatWeightDateFull(dateKey) {
+  if (!isValidDateKey(dateKey)) return '';
+  return capitalize(dateKeyToLocalDate(dateKey).toLocaleDateString('ru-RU', {
+    weekday: 'long',
+    day: 'numeric',
+    month: 'long',
+    year: 'numeric'
+  }));
+}
+function formatWeightMeasurements(log) {
+  if (!log || !log.measurements) return '';
+  const parts = [];
+  for (const field of MEASUREMENT_FIELDS) {
+    if (Object.prototype.hasOwnProperty.call(log.measurements, field.key)) {
+      parts.push(`${field.label} ${formatWeightNumber(log.measurements[field.key])} см`);
+    }
+  }
+  return parts.join(' · ');
+}
+function weightPeriodLogs() {
+  const days = WEIGHT_PERIOD_DAYS[weightPeriod];
+  if (!days) return health.weightLogs.slice();
+  const start = shiftDateKey(localDateStamp(), -(days - 1));
+  return health.weightLogs.filter(log => log.date >= start);
+}
+function movingAverage7For(log) {
+  const start = shiftDateKey(log.date, -6);
+  let sum = 0;
+  let count = 0;
+  for (const item of health.weightLogs) {
+    if (item.date < start) continue;
+    if (item.date > log.date) break;
+    sum += item.weight;
+    count += 1;
+  }
+  return count ? roundToTenth(sum / count) : null;
+}
+
+/* ===== Вес и замеры: контрольные точки ===== */
+function nextWeeklyDateOnOrAfter(dateKey, dow) {
+  const current = dateKeyToLocalDate(dateKey).getDay();
+  return shiftDateKey(dateKey, (dow - current + 7) % 7);
+}
+function nextWeeklyDateAfter(dateKey, dow) {
+  return nextWeeklyDateOnOrAfter(shiftDateKey(dateKey, 1), dow);
+}
+function computeWeightPlan() {
+  const today = localDateStamp();
+  const logs = health.weightLogs;
+  const mode = health.settings.weightCheckpointMode;
+  let nextDate = today;
+  if (mode === 'daily') {
+    nextDate = logs.some(log => log.date === today) ? shiftDateKey(today, 1) : today;
+  } else if (mode === 'every_3_days') {
+    const checkpoints = logs.filter(log => log.isCheckpoint);
+    nextDate = checkpoints.length ? shiftDateKey(checkpoints[checkpoints.length - 1].date, 3) : today;
+  } else {
+    const dow = health.settings.checkpointDayOfWeek;
+    const latest = logs.length ? logs[logs.length - 1] : null;
+    if (!latest) nextDate = nextWeeklyDateOnOrAfter(today, dow);
+    else if (latest.isCheckpoint) nextDate = shiftDateKey(latest.date, 7);
+    else nextDate = nextWeeklyDateAfter(latest.date, dow);
+  }
+  const daysUntil = weightDayDiff(today, nextDate);
+  return { nextDate, daysUntil, status: daysUntil < 0 ? 'overdue' : (daysUntil === 0 ? 'due' : 'upcoming') };
+}
+function describeWeightPlan(plan = computeWeightPlan()) {
+  if (plan.status === 'overdue') {
+    return `Следующее взвешивание просрочено: ${formatWeightDateLong(plan.nextDate)} · ${dayCount(Math.abs(plan.daysUntil))} назад. Внесите вес — следующая точка пересчитается.`;
+  }
+  if (plan.status === 'due') {
+    return `Следующее взвешивание: сегодня · ${formatWeightDateLong(plan.nextDate)}.`;
+  }
+  const when = plan.daysUntil === 1 ? 'завтра' : `через ${dayCount(plan.daysUntil)}`;
+  return `Следующее взвешивание: ${formatWeightDateLong(plan.nextDate)} · ${when}.`;
+}
+function previewCheckpointForDate(dateKey, replaceId = null) {
+  const logs = health.weightLogs.filter(log => log.id !== replaceId);
+  const temp = { id: '__preview__', date: dateKey, weight: WEIGHT_MIN, isCheckpoint: false, measurements: {}, note: '', updatedAt: 1 };
+  const data = {
+    version: HEALTH_VERSION,
+    settings: { ...health.settings },
+    weightLogs: [...logs, temp].sort((a, b) => a.date.localeCompare(b.date)),
+    updatedAt: 0
+  };
+  recomputeHealthCheckpoints(data);
+  return temp.isCheckpoint;
+}
+
+/* ===== Вес и замеры: действия ===== */
+function upsertWeightLog({ date, weight, note, measurements }) {
+  const cleanMeasurements = {};
+  for (const field of MEASUREMENT_FIELDS) {
+    if (measurements && Object.prototype.hasOwnProperty.call(measurements, field.key)) {
+      cleanMeasurements[field.key] = roundToTenth(clamp(asNumber(measurements[field.key]), MEASUREMENT_MIN, MEASUREMENT_MAX));
+    }
+  }
+  const editing = editingWeightId ? health.weightLogs.find(log => log.id === editingWeightId) : null;
+  let target = editing || null;
+  let updated = false;
+  if (editing) {
+    const collision = health.weightLogs.find(log => log.date === date && log.id !== editing.id);
+    if (collision) {
+      return { ok: false, error: `На ${formatWeightDateLong(date)} уже есть запись ${formatWeightKg(collision.weight)}. Измените её или выберите другую дату.` };
+    }
+    editing.date = date;
+    editing.weight = roundToTenth(weight);
+    editing.note = note;
+    editing.measurements = cleanMeasurements;
+    editing.updatedAt = Math.max(Date.now(), asNumber(editing.updatedAt) + 1);
+    updated = true;
+  } else {
+    const existing = health.weightLogs.find(log => log.date === date);
+    if (existing) {
+      existing.weight = roundToTenth(weight);
+      existing.note = note;
+      existing.measurements = cleanMeasurements;
+      existing.updatedAt = Math.max(Date.now(), asNumber(existing.updatedAt) + 1);
+      target = existing;
+      updated = true;
+    } else {
+      const base = `weight:${date}`;
+      let id = base;
+      let n = 1;
+      while (health.weightLogs.some(log => log.id === id)) {
+        n += 1;
+        id = `${base}#${n}`;
+      }
+      target = {
+        id,
+        date,
+        weight: roundToTenth(weight),
+        isCheckpoint: false,
+        measurements: cleanMeasurements,
+        note,
+        updatedAt: Date.now()
+      };
+      health.weightLogs.push(target);
+    }
+  }
+  health.weightLogs.sort((a, b) => a.date.localeCompare(b.date));
+  recomputeHealthCheckpoints();
+  target = health.weightLogs.find(log => log.id === target.id) || target;
+  saveHealth();
+  return { ok: true, log: target, updated };
+}
+function saveWeightFromForm() {
+  const errorEl = $('#weightFormError');
+  if (errorEl) errorEl.textContent = '';
+  const weightRaw = String($('#weightInput')?.value ?? '').trim().replace(',', '.');
+  const weight = Number(weightRaw);
+  if (!weightRaw || !Number.isFinite(weight) || weight < WEIGHT_MIN || weight > WEIGHT_MAX) {
+    if (errorEl) errorEl.textContent = `Укажите вес от ${WEIGHT_MIN} до ${WEIGHT_MAX} кг.`;
+    $('#weightInput')?.focus();
+    return false;
+  }
+  const date = String($('#weightDateInput')?.value || '').trim();
+  if (!isValidDateKey(date)) {
+    if (errorEl) errorEl.textContent = 'Укажите корректную дату.';
+    return false;
+  }
+  if (date > localDateStamp()) {
+    if (errorEl) errorEl.textContent = 'Дата не может быть позже сегодняшней.';
+    return false;
+  }
+  const measurements = {};
+  for (const field of MEASUREMENT_FIELDS) {
+    const raw = String($(`#weight${field.key.charAt(0).toUpperCase()}${field.key.slice(1)}Input`)?.value ?? '').trim().replace(',', '.');
+    if (raw === '') continue;
+    const n = Number(raw);
+    if (!Number.isFinite(n) || n < MEASUREMENT_MIN || n > MEASUREMENT_MAX) {
+      if (errorEl) errorEl.textContent = `${field.label}: укажите от ${MEASUREMENT_MIN} до ${MEASUREMENT_MAX} см.`;
+      return false;
+    }
+    measurements[field.key] = roundToTenth(n);
+  }
+  const note = String($('#weightNoteInput')?.value ?? '').replace(/\r\n/g, '\n').trim().slice(0, WEIGHT_NOTE_MAX);
+  const result = upsertWeightLog({ date, weight: roundToTenth(weight), note, measurements });
+  if (!result.ok) {
+    if (errorEl) errorEl.textContent = result.error;
+    return false;
+  }
+  resetWeightForm();
+  renderWeight();
+  const message = result.updated
+    ? `Запись за ${formatWeightDateLong(date)} обновлена`
+    : `Вес ${formatWeightKg(result.log.weight)} записан${result.log.isCheckpoint ? ' · контрольная точка' : ''}`;
+  toast(message, 'success', 2800);
+  return true;
+}
+function askDeleteWeight(log) {
+  if (!log) return;
+  openConfirm(
+    'Удалить запись веса?',
+    `Запись за ${formatWeightDateLong(log.date)} (${formatWeightKg(log.weight)}) будет удалена без возможности восстановления.`,
+    'Удалить',
+    () => {
+      health.weightLogs = health.weightLogs.filter(item => item.id !== log.id);
+      recomputeHealthCheckpoints();
+      saveHealth();
+      if (editingWeightId === log.id) resetWeightForm();
+      if (weightSelectedPointId === log.id) weightSelectedPointId = null;
+      renderWeight();
+      toast('Запись веса удалена', 'success', 2400);
+    },
+    true
+  );
+}
+function setWeightCheckpointMode(mode) {
+  if (!WEIGHT_CHECKPOINT_MODES.includes(mode)) return;
+  if (health.settings.weightCheckpointMode === mode) return;
+  health.settings.weightCheckpointMode = mode;
+  saveHealth();
+  renderWeight();
+  toast(`Контрольные взвешивания: ${WEIGHT_MODE_LABELS[mode].toLowerCase()}`, 'success', 2400);
+}
+function setWeightCheckpointDay(dow) {
+  const value = Number(dow);
+  if (!Number.isInteger(value) || value < 0 || value > 6) return;
+  if (health.settings.checkpointDayOfWeek === value) return;
+  health.settings.checkpointDayOfWeek = value;
+  saveHealth();
+  renderWeight();
+}
+function applyWeightTargetFromInput() {
+  const input = $('#weightTargetInput');
+  if (!input) return;
+  const raw = String(input.value ?? '').trim().replace(',', '.');
+  let target = null;
+  if (raw !== '') {
+    const n = Number(raw);
+    if (!Number.isFinite(n) || n < WEIGHT_MIN || n > WEIGHT_MAX) {
+      toast(`Целевой вес — от ${WEIGHT_MIN} до ${WEIGHT_MAX} кг`, 'error', 3200);
+      input.value = formatWeightInput(health.settings.targetWeight);
+      return;
+    }
+    target = roundToTenth(n);
+  }
+  if (health.settings.targetWeight === target) {
+    input.value = formatWeightInput(target);
+    return;
+  }
+  health.settings.targetWeight = target;
+  saveHealth();
+  input.value = formatWeightInput(target);
+  renderWeight();
+  toast(target === null ? 'Целевой вес убран' : `Целевой вес: ${formatWeightKg(target)}`, 'success', 2400);
+}
+function mergeHealthData(incoming) {
+  if (!incoming) return { added: 0, updated: 0, total: health.weightLogs.length };
+  const localHadLogs = health.weightLogs.length > 0;
+  const localHadTarget = health.settings.targetWeight !== null && health.settings.targetWeight !== undefined;
+  const byDate = new Map(health.weightLogs.map(log => [log.date, log]));
+  let added = 0;
+  let updated = 0;
+  for (const raw of Array.isArray(incoming.weightLogs) ? incoming.weightLogs : []) {
+    const log = normalizeWeightLog(raw);
+    if (!log) continue;
+    const currentLog = byDate.get(log.date);
+    if (!currentLog) {
+      byDate.set(log.date, log);
+      added += 1;
+    } else if (asNumber(log.updatedAt) > asNumber(currentLog.updatedAt)) {
+      byDate.set(log.date, log);
+      updated += 1;
+    }
+  }
+  const mergedLogs = [...byDate.values()].sort((a, b) => a.date.localeCompare(b.date));
+  const incomingSettings = normalizeHealthSettings(incoming.settings);
+  const settings = (!localHadLogs && !localHadTarget)
+    ? { ...incomingSettings }
+    : { ...health.settings };
+  health = normalizeHealthData({ settings, weightLogs: mergedLogs, updatedAt: Math.max(asNumber(health.updatedAt), Date.now()) });
+  saveHealth();
+  return { added, updated, total: health.weightLogs.length };
+}
+function applyHealthReplacement(incoming) {
+  health = normalizeHealthData(incoming || {});
+  saveHealth();
+  editingWeightId = null;
+  weightSelectedPointId = null;
+  weightShowAll = false;
+  if ($('#weightForm')) resetWeightForm();
+}
+
+/* ===== Вес и замеры: форма ===== */
+const WEIGHT_MEASUREMENT_INPUT_IDS = {
+  waist: '#weightWaistInput',
+  chest: '#weightChestInput',
+  hips: '#weightHipsInput',
+  neck: '#weightNeckInput'
+};
+function initWeightFormDefaults() {
+  const today = localDateStamp();
+  const dateInput = $('#weightDateInput');
+  if (dateInput) {
+    dateInput.max = today;
+    if (!dateInput.value) dateInput.value = today;
+  }
+  weightFormToday = today;
+}
+function updateWeightFormHint() {
+  const hint = $('#weightFormHint');
+  if (!hint) return;
+  const date = String($('#weightDateInput')?.value || '');
+  const today = localDateStamp();
+  const editing = editingWeightId ? health.weightLogs.find(log => log.id === editingWeightId) : null;
+  if (!isValidDateKey(date)) {
+    hint.textContent = 'Укажите дату взвешивания.';
+    return;
+  }
+  if (date > today) {
+    hint.textContent = 'Дата не может быть позже сегодняшней.';
+    return;
+  }
+  const existing = health.weightLogs.find(log => log.date === date);
+  if (editing && existing && existing.id === editing.id) {
+    hint.textContent = `Редактирование записи за ${formatWeightDateLong(date)}${editing.isCheckpoint ? ' · контрольная точка' : ' · вне графика'}.`;
+    return;
+  }
+  if (existing) {
+    hint.textContent = `На ${formatWeightDateLong(date)} уже есть запись ${formatWeightKg(existing.weight)} — сохранение обновит её.`;
+    return;
+  }
+  const checkpoint = previewCheckpointForDate(date, editing ? editing.id : null);
+  hint.textContent = checkpoint
+    ? 'Это будет контрольная точка.'
+    : 'Это взвешивание вне графика — на графике будет обычной точкой.';
+}
+function updateWeightFormUI() {
+  const editing = editingWeightId ? health.weightLogs.find(log => log.id === editingWeightId) : null;
+  const title = $('#weightFormTitle');
+  if (title) title.textContent = editing ? 'Редактировать запись' : 'Записать вес';
+  const cancel = $('#weightCancelEdit');
+  if (cancel) cancel.hidden = !editing;
+  const save = $('#weightSaveBtn');
+  if (save) save.textContent = editing ? 'Сохранить изменения' : 'Записать';
+  updateWeightFormHint();
+}
+function resetWeightForm() {
+  editingWeightId = null;
+  const form = $('#weightForm');
+  if (form) form.reset();
+  const today = localDateStamp();
+  const dateInput = $('#weightDateInput');
+  if (dateInput) {
+    dateInput.max = today;
+    dateInput.value = today;
+  }
+  const noteDetails = $('#weightNoteDetails');
+  if (noteDetails) noteDetails.open = false;
+  const measurements = $('#weightMeasurements');
+  if (measurements) measurements.open = false;
+  const error = $('#weightFormError');
+  if (error) error.textContent = '';
+  weightFormToday = today;
+  updateWeightFormUI();
+}
+function startWeightEdit(id) {
+  const log = health.weightLogs.find(item => item.id === id);
+  if (!log) return;
+  editingWeightId = id;
+  const weightInput = $('#weightInput');
+  if (weightInput) weightInput.value = formatWeightInput(log.weight);
+  const dateInput = $('#weightDateInput');
+  if (dateInput) {
+    dateInput.max = localDateStamp();
+    dateInput.value = log.date;
+  }
+  const noteInput = $('#weightNoteInput');
+  if (noteInput) noteInput.value = log.note || '';
+  for (const field of MEASUREMENT_FIELDS) {
+    const input = $(WEIGHT_MEASUREMENT_INPUT_IDS[field.key]);
+    if (!input) continue;
+    input.value = Object.prototype.hasOwnProperty.call(log.measurements || {}, field.key) ? formatWeightInput(log.measurements[field.key]) : '';
+  }
+  const noteDetails = $('#weightNoteDetails');
+  if (noteDetails) noteDetails.open = !!log.note;
+  const measurements = $('#weightMeasurements');
+  if (measurements) measurements.open = Object.keys(log.measurements || {}).length > 0;
+  const error = $('#weightFormError');
+  if (error) error.textContent = '';
+  updateWeightFormUI();
+  const form = $('#weightForm');
+  if (form && typeof form.scrollIntoView === 'function') form.scrollIntoView({ behavior: 'smooth', block: 'start' });
+  if (weightInput) {
+    try { weightInput.focus({ preventScroll: true }); } catch { weightInput.focus(); }
+  }
+}
+
+/* ===== Вес и замеры: отображение ===== */
+function createWeightStat(id, label, value, detail, valueClass = '') {
+  const box = document.createElement('div');
+  box.className = 'weight-stat';
+  const title = document.createElement('span');
+  title.textContent = label;
+  const strong = document.createElement('strong');
+  strong.id = id;
+  strong.textContent = value;
+  if (valueClass) strong.className = valueClass;
+  const small = document.createElement('small');
+  small.textContent = detail;
+  box.append(title, strong, small);
+  return box;
+}
+function weightDeltaClass(delta) {
+  if (delta === null || delta === undefined || roundToTenth(delta) === 0) return '';
+  return delta > 0 ? 'delta-up' : 'delta-down';
+}
+function getWeightSummary() {
+  const logs = health.weightLogs;
+  const current = logs.length ? logs[logs.length - 1] : null;
+  let prevCheckpoint = null;
+  if (current) {
+    for (const log of logs) {
+      if (log.date < current.date && log.isCheckpoint) prevCheckpoint = log;
+    }
+  }
+  const checkpointDelta = current && prevCheckpoint ? roundToTenth(current.weight - prevCheckpoint.weight) : null;
+  const periodLogs = weightPeriodLogs();
+  const periodDelta = periodLogs.length >= 2
+    ? roundToTenth(periodLogs[periodLogs.length - 1].weight - periodLogs[0].weight)
+    : null;
+  const target = health.settings.targetWeight;
+  const targetDiff = current && target !== null && target !== undefined ? roundToTenth(current.weight - target) : null;
+  return { current, prevCheckpoint, checkpointDelta, periodLogs, periodDelta, target, targetDiff };
+}
+function renderWeightPeriodButtons() {
+  $$('#weightPeriods [data-weight-period]').forEach(button => {
+    const active = button.dataset.weightPeriod === weightPeriod;
+    button.classList.toggle('active', active);
+    button.setAttribute('aria-pressed', String(active));
+  });
+}
+function renderWeightSummary() {
+  const host = $('#weightSummary');
+  if (!host) return;
+  const summary = getWeightSummary();
+  const current = summary.current;
+  const currentDetail = current
+    ? `${formatWeightDateLong(current.date)}${current.isCheckpoint ? ' · контрольная' : ''}`
+    : 'нет записей';
+  let checkpointDetail = 'нет данных';
+  if (current) {
+    checkpointDetail = summary.prevCheckpoint
+      ? `к ${formatChartDate(summary.prevCheckpoint.date, true)} (${formatWeightKg(summary.prevCheckpoint.weight)})`
+      : 'нет прошлой точки';
+  }
+  let periodDetail = 'нужно минимум 2 записи';
+  if (summary.periodLogs.length >= 2) {
+    const first = summary.periodLogs[0];
+    const last = summary.periodLogs[summary.periodLogs.length - 1];
+    periodDetail = `${formatChartDate(first.date, true)} → ${formatChartDate(last.date, true)}`;
+  }
+  let targetValue = '—';
+  let targetDetail = 'цель не задана';
+  if (summary.target !== null && summary.target !== undefined) {
+    targetDetail = `цель ${formatWeightKg(summary.target)}`;
+    if (summary.targetDiff !== null) {
+      targetValue = formatWeightKg(Math.abs(summary.targetDiff));
+      if (summary.targetDiff > 0) targetDetail = `сбросить · цель ${formatWeightKg(summary.target)}`;
+      else if (summary.targetDiff < 0) targetDetail = `набрать · цель ${formatWeightKg(summary.target)}`;
+      else targetDetail = `цель достигнута · ${formatWeightKg(summary.target)}`;
+    }
+  }
+  host.replaceChildren(
+    createWeightStat('weightStatCurrent', 'Текущий вес', current ? formatWeightKg(current.weight) : '—', currentDetail),
+    createWeightStat('weightStatCheckpoint', 'С прошлой контрольной', summary.checkpointDelta === null ? '—' : formatWeightDelta(summary.checkpointDelta), checkpointDetail, weightDeltaClass(summary.checkpointDelta)),
+    createWeightStat('weightStatPeriod', `За ${WEIGHT_PERIOD_LABELS[weightPeriod] || 'период'}`, summary.periodDelta === null ? '—' : formatWeightDelta(summary.periodDelta), periodDetail, weightDeltaClass(summary.periodDelta)),
+    createWeightStat('weightStatTarget', 'До цели', targetValue, targetDetail)
+  );
+}
+function renderWeightPlanHint() {
+  const el = $('#weightPlanHint');
+  if (!el) return;
+  const plan = computeWeightPlan();
+  el.textContent = describeWeightPlan(plan);
+  el.className = `weight-plan ${plan.status}`;
+}
+function renderWeightLegend(hasPoints) {
+  const host = $('#weightLegend');
+  if (!host) return;
+  host.replaceChildren();
+  if (!hasPoints) return;
+  const logs = weightPeriodLogs();
+  const add = (cls, text) => {
+    const span = document.createElement('span');
+    const icon = document.createElement('i');
+    icon.className = cls;
+    span.append(icon, document.createTextNode(text));
+    host.appendChild(span);
+  };
+  const mode = health.settings.weightCheckpointMode;
+  if (logs.some(log => log.isCheckpoint)) add('legend-weight-dot', 'Контрольная точка');
+  if (logs.some(log => !log.isCheckpoint)) add('legend-weight-dot small', 'Вне графика');
+  if (mode === 'daily' && logs.length >= 2) add('legend-weight-line', 'Среднее за 7 дней');
+  if (health.settings.targetWeight !== null) add('legend-weight-target', 'Цель');
+}
+function svgNode(tag, attrs = {}, text = null) {
+  const el = document.createElementNS(SVG_NS, tag);
+  for (const [key, value] of Object.entries(attrs)) {
+    if (value !== null && value !== undefined) el.setAttribute(key, String(value));
+  }
+  if (text !== null) el.textContent = text;
+  return el;
+}
+function niceWeightScale(values) {
+  let min = Math.min(...values);
+  let max = Math.max(...values);
+  if (!Number.isFinite(min) || !Number.isFinite(max)) { min = 70; max = 80; }
+  if (min === max) { min -= 1; max += 1; }
+  const span = max - min;
+  const pad = Math.max(span * 0.12, 0.4);
+  const low = min - pad;
+  const high = max + pad;
+  const rawStep = (high - low) / 4;
+  const steps = [0.1, 0.2, 0.5, 1, 2, 5, 10, 20, 25, 50, 100];
+  const step = steps.find(item => item >= rawStep) || Math.ceil(rawStep / 100) * 100;
+  const lo = Math.floor(low / step) * step;
+  const hi = Math.ceil(high / step) * step;
+  const ticks = [];
+  for (let value = lo; value <= hi + step * 0.001; value += step) {
+    ticks.push(Math.round(value * 100) / 100);
+    if (ticks.length > 20) break;
+  }
+  return { lo, hi: hi > lo ? hi : lo + step, ticks, step };
+}
+function formatWeightScaleTick(value, step) {
+  if (step < 1) return Number(value).toFixed(1).replace('.', ',');
+  if (Math.abs(value - Math.round(value)) < 0.0001) return String(Math.round(value));
+  return formatWeightNumber(value);
+}
+function renderWeightChart() {
+  const svg = $('#weightChart');
+  const wrap = $('#weightChartWrap');
+  const empty = $('#weightChartEmpty');
+  if (!svg || !wrap) return;
+  const logs = weightPeriodLogs();
+  if (!logs.length) {
+    svg.setAttribute('hidden', '');
+    svg.replaceChildren();
+    if (empty) {
+      empty.hidden = false;
+      empty.textContent = health.weightLogs.length
+        ? 'За выбранный период записей нет. Выберите «Всё» или добавьте вес.'
+        : 'График появится после первой записи веса.';
+    }
+    renderWeightLegend(false);
+    return;
+  }
+  if (empty) empty.hidden = true;
+  svg.removeAttribute('hidden');
+  const today = localDateStamp();
+  const width = Math.max(280, Math.round(wrap.clientWidth || 340));
+  const height = 224;
+  const margin = { top: 18, right: 14, bottom: 26, left: 42 };
+  const plotW = width - margin.left - margin.right;
+  const plotH = height - margin.top - margin.bottom;
+  const days = WEIGHT_PERIOD_DAYS[weightPeriod];
+  let startKey = days ? shiftDateKey(today, -(days - 1)) : (logs[0].date < today ? logs[0].date : shiftDateKey(today, -7));
+  const endKey = today;
+  if (startKey >= endKey) startKey = shiftDateKey(endKey, -7);
+  const startMs = dateKeyToLocalDate(startKey).getTime();
+  const endMs = dateKeyToLocalDate(endKey).getTime();
+  const xFor = dateKey => margin.left + ((dateKeyToLocalDate(dateKey).getTime() - startMs) / (endMs - startMs)) * plotW;
+
+  const trend = health.settings.weightCheckpointMode === 'daily'
+    ? logs.map(log => ({ log, avg: movingAverage7For(log) })).filter(item => item.avg !== null)
+    : [];
+  const values = logs.map(log => log.weight).concat(trend.map(item => item.avg));
+  if (health.settings.targetWeight !== null) values.push(health.settings.targetWeight);
+  const scale = niceWeightScale(values);
+  const yFor = value => margin.top + ((scale.hi - value) / (scale.hi - scale.lo)) * plotH;
+
+  svg.setAttribute('viewBox', `0 0 ${width} ${height}`);
+  svg.setAttribute('width', String(width));
+  svg.setAttribute('height', String(height));
+  svg.setAttribute('aria-label', `График веса за ${WEIGHT_PERIOD_LABELS[weightPeriod] || 'период'}`);
+  const nodes = [];
+  nodes.push(svgNode('title', {}, `График веса: ${WEIGHT_PERIOD_LABELS[weightPeriod] || 'период'}, записей: ${logs.length}`));
+
+  for (const tick of scale.ticks) {
+    const y = yFor(tick);
+    nodes.push(svgNode('line', { class: 'weight-grid-line', x1: margin.left, y1: y.toFixed(1), x2: margin.left + plotW, y2: y.toFixed(1) }));
+    nodes.push(svgNode('text', { class: 'weight-axis-label y', x: margin.left - 6, y: (y + 3.5).toFixed(1) }, formatWeightScaleTick(tick, scale.step)));
+  }
+  const midKey = localDateStamp(new Date((startMs + endMs) / 2));
+  const xLabels = [
+    { key: startKey, x: margin.left, anchor: 'start' },
+    { key: midKey, x: margin.left + plotW / 2, anchor: 'middle' },
+    { key: endKey, x: margin.left + plotW, anchor: 'end' }
+  ];
+  for (const label of xLabels) {
+    nodes.push(svgNode('text', { class: 'weight-axis-label x', x: label.x.toFixed(1), y: height - 7, 'text-anchor': label.anchor }, formatChartDate(label.key, true)));
+  }
+
+  const target = health.settings.targetWeight;
+  if (target !== null) {
+    const targetY = yFor(target);
+    nodes.push(svgNode('line', { class: 'weight-target-line', x1: margin.left, y1: targetY.toFixed(1), x2: margin.left + plotW, y2: targetY.toFixed(1) }));
+    const labelY = targetY - margin.top < 14 ? targetY + 13 : targetY - 5;
+    nodes.push(svgNode('text', { class: 'weight-target-label', x: margin.left + plotW - 2, y: labelY.toFixed(1), 'text-anchor': 'end' }, `Цель ${formatWeightKg(target)}`));
+  }
+
+  const points = logs.map(log => ({ log, x: xFor(log.date), y: yFor(log.weight) }));
+  const baseY = margin.top + plotH;
+  if (points.length >= 2) {
+    const areaPoints = points.map(point => `${point.x.toFixed(1)},${point.y.toFixed(1)}`).join(' ')
+      + ` ${points[points.length - 1].x.toFixed(1)},${baseY} ${points[0].x.toFixed(1)},${baseY}`;
+    nodes.push(svgNode('polygon', { class: 'weight-area', points: areaPoints }));
+  }
+  if (trend.length >= 2) {
+    const trendPoints = trend.map(item => `${xFor(item.log.date).toFixed(1)},${yFor(item.avg).toFixed(1)}`).join(' ');
+    nodes.push(svgNode('polyline', { class: 'weight-trend-line', points: trendPoints }));
+  }
+  if (points.length >= 2) {
+    nodes.push(svgNode('polyline', { class: 'weight-line', points: points.map(point => `${point.x.toFixed(1)},${point.y.toFixed(1)}`).join(' ') }));
+  }
+  for (const point of points) {
+    const selected = point.log.id === weightSelectedPointId;
+    const g = svgNode('g', {
+      class: `weight-point${point.log.isCheckpoint ? ' checkpoint' : ''}${selected ? ' selected' : ''}`,
+      'data-weight-point': point.log.id,
+      tabindex: '0',
+      role: 'button',
+      'aria-label': `${formatWeightDateFull(point.log.date)}: ${formatWeightKg(point.log.weight)}${point.log.isCheckpoint ? ', контрольная точка' : ', вне графика'}`
+    });
+    g.appendChild(svgNode('circle', { class: 'weight-dot-hit', cx: point.x.toFixed(1), cy: point.y.toFixed(1), r: 14 }));
+    g.appendChild(svgNode('circle', { class: 'weight-dot', cx: point.x.toFixed(1), cy: point.y.toFixed(1), r: point.log.isCheckpoint ? 5.5 : 3.4 }));
+    nodes.push(g);
+  }
+  svg.replaceChildren(...nodes);
+  renderWeightLegend(true);
+}
+function renderWeightPointInfo() {
+  const host = $('#weightPointInfo');
+  if (!host) return;
+  const log = health.weightLogs.find(item => item.id === weightSelectedPointId);
+  if (!log) {
+    host.hidden = true;
+    host.replaceChildren();
+    return;
+  }
+  host.hidden = false;
+  host.replaceChildren();
+  const head = document.createElement('div');
+  head.className = 'weight-point-info-head';
+  const title = document.createElement('strong');
+  title.textContent = formatWeightDateFull(log.date);
+  const chip = document.createElement('span');
+  chip.className = `chip ${log.isCheckpoint ? 'weight-checkpoint' : 'weight-regular'}`;
+  chip.textContent = log.isCheckpoint ? 'Контрольная точка' : 'Вне графика';
+  head.append(title, chip);
+  const value = document.createElement('div');
+  value.className = 'weight-point-info-value';
+  value.textContent = formatWeightKg(log.weight);
+  host.append(head, value);
+  const index = health.weightLogs.findIndex(item => item.id === log.id);
+  const prev = index > 0 ? health.weightLogs[index - 1] : null;
+  if (prev) {
+    const delta = document.createElement('p');
+    delta.textContent = `К предыдущей записи (${formatChartDate(prev.date, true)}): ${formatWeightDelta(log.weight - prev.weight)}`;
+    host.appendChild(delta);
+  }
+  const measurements = formatWeightMeasurements(log);
+  if (measurements) {
+    const line = document.createElement('p');
+    line.textContent = measurements;
+    host.appendChild(line);
+  }
+  if (log.note) {
+    const note = document.createElement('p');
+    note.className = 'weight-point-note';
+    note.textContent = log.note;
+    host.appendChild(note);
+  }
+}
+function selectWeightPoint(id) {
+  if (!health.weightLogs.some(log => log.id === id)) return;
+  weightSelectedPointId = id;
+  renderWeightChart();
+  renderWeightPointInfo();
+}
+function renderWeightSettings() {
+  const mode = health.settings.weightCheckpointMode;
+  $$('#weightMode [data-weight-mode]').forEach(button => {
+    const active = button.dataset.weightMode === mode;
+    button.classList.toggle('active', active);
+    button.setAttribute('aria-pressed', String(active));
+  });
+  const weekly = mode === 'weekly';
+  const weekdayField = $('#weightWeekdayField');
+  if (weekdayField) weekdayField.hidden = !weekly;
+  const weekday = $('#weightWeekday');
+  if (weekday) weekday.value = String(health.settings.checkpointDayOfWeek);
+  const targetInput = $('#weightTargetInput');
+  if (targetInput && document.activeElement !== targetInput) {
+    targetInput.value = formatWeightInput(health.settings.targetWeight);
+  }
+  const hint = $('#weightModeHint');
+  if (hint) {
+    if (mode === 'daily') hint.textContent = 'Каждый замер считается контрольной точкой; на графике дополнительно показывается скользящее среднее за 7 дней.';
+    else if (mode === 'every_3_days') hint.textContent = 'Контрольные точки — первая запись и далее каждая запись не раньше чем через 3 дня от предыдущей. Вес можно вносить в любой день.';
+    else hint.textContent = 'Контрольные точки — по выбранному дню недели. Вес можно вносить в любой день, но контрольной станет только запись в этот день.';
+  }
+}
+function createWeightRow(log, prev) {
+  const li = document.createElement('li');
+  li.className = `weight-row${log.isCheckpoint ? ' checkpoint' : ''}`;
+  const main = document.createElement('button');
+  main.type = 'button';
+  main.className = 'weight-log-main';
+  main.setAttribute('aria-label', `Редактировать запись за ${formatWeightDateLong(log.date)}: ${formatWeightKg(log.weight)}`);
+  main.addEventListener('click', () => startWeightEdit(log.id));
+
+  const top = document.createElement('span');
+  top.className = 'weight-log-top';
+  const weight = document.createElement('b');
+  weight.textContent = formatWeightKg(log.weight);
+  const date = document.createElement('span');
+  date.className = 'weight-log-date';
+  date.textContent = formatWeightDateLong(log.date);
+  top.append(weight, date);
+
+  const meta = document.createElement('span');
+  meta.className = 'weight-log-meta';
+  const chip = document.createElement('span');
+  chip.className = `chip ${log.isCheckpoint ? 'weight-checkpoint' : 'weight-regular'}`;
+  chip.textContent = log.isCheckpoint ? 'Контрольная' : 'Вне графика';
+  meta.appendChild(chip);
+  if (prev) {
+    const delta = document.createElement('span');
+    delta.className = 'weight-log-delta';
+    delta.textContent = `${formatWeightDelta(log.weight - prev.weight)} к прошлой`;
+    meta.appendChild(delta);
+  }
+  main.append(top, meta);
+
+  const measurements = formatWeightMeasurements(log);
+  if (measurements) {
+    const extra = document.createElement('span');
+    extra.className = 'weight-log-extra';
+    extra.textContent = measurements;
+    main.appendChild(extra);
+  }
+  if (log.note) {
+    const note = document.createElement('span');
+    note.className = 'weight-log-note';
+    note.textContent = log.note;
+    main.appendChild(note);
+  }
+
+  const actions = document.createElement('div');
+  actions.className = 'weight-log-actions';
+  const editBtn = document.createElement('button');
+  editBtn.type = 'button';
+  editBtn.textContent = '✎';
+  editBtn.title = 'Редактировать';
+  editBtn.setAttribute('aria-label', `Редактировать запись за ${formatWeightDateLong(log.date)}`);
+  editBtn.addEventListener('click', () => startWeightEdit(log.id));
+  const deleteBtn = document.createElement('button');
+  deleteBtn.type = 'button';
+  deleteBtn.className = 'danger';
+  deleteBtn.textContent = '✕';
+  deleteBtn.title = 'Удалить';
+  deleteBtn.setAttribute('aria-label', `Удалить запись за ${formatWeightDateLong(log.date)}`);
+  deleteBtn.addEventListener('click', () => askDeleteWeight(log));
+  actions.append(editBtn, deleteBtn);
+  li.append(main, actions);
+  return li;
+}
+function renderWeightList() {
+  const list = $('#weightLogList');
+  const empty = $('#weightLogEmpty');
+  const count = $('#weightLogCount');
+  const showAllBtn = $('#weightShowAll');
+  if (!list) return;
+  const logs = health.weightLogs;
+  const desc = logs.slice().reverse();
+  const visible = weightShowAll ? desc : desc.slice(0, WEIGHT_LOG_PREVIEW);
+  list.replaceChildren();
+  if (!logs.length) {
+    if (empty) {
+      empty.hidden = false;
+      empty.textContent = 'Пока нет записей. Внесите первый вес в форме выше.';
+    }
+    if (count) count.textContent = '';
+    if (showAllBtn) showAllBtn.hidden = true;
+    return;
+  }
+  if (empty) empty.hidden = true;
+  if (count) {
+    count.textContent = visible.length < logs.length
+      ? `показано ${visible.length} из ${weightCount(logs.length)}`
+      : weightCount(logs.length);
+  }
+  if (showAllBtn) {
+    showAllBtn.hidden = logs.length <= WEIGHT_LOG_PREVIEW;
+    showAllBtn.textContent = weightShowAll ? `Свернуть до ${WEIGHT_LOG_PREVIEW}` : `Показать все (${logs.length})`;
+  }
+  for (const log of visible) {
+    const index = logs.findIndex(item => item.id === log.id);
+    const prev = index > 0 ? logs[index - 1] : null;
+    list.appendChild(createWeightRow(log, prev));
+  }
+}
+function renderWeight() {
+  const dateInput = $('#weightDateInput');
+  const today = localDateStamp();
+  if (dateInput) {
+    dateInput.max = today;
+    if (!dateInput.value) dateInput.value = today;
+    if (weightFormToday && weightFormToday !== today && !editingWeightId && dateInput.value === weightFormToday) {
+      dateInput.value = today;
+    }
+  }
+  weightFormToday = today;
+  if (weightSelectedPointId && !weightPeriodLogs().some(log => log.id === weightSelectedPointId)) {
+    weightSelectedPointId = null;
+  }
+  renderWeightPeriodButtons();
+  renderWeightSummary();
+  renderWeightPlanHint();
+  renderWeightChart();
+  renderWeightPointInfo();
+  renderWeightSettings();
+  renderWeightList();
+  updateWeightFormUI();
+}
+
 /* ===== Спорт: отображение ===== */
 function createSportToggle(labelText, checked, onChange) {
   const label = document.createElement('label');
@@ -3322,6 +4353,7 @@ function renderSport() {
   renderScheduleEditor(false);
   const plankInput = $('#plankReminderTime');
   if (plankInput && document.activeElement !== plankInput) plankInput.value = sport.plankTime || DEFAULT_PLANK_TIME;
+  renderWeight();
   updateSportIndicators();
 }
 
@@ -3820,24 +4852,50 @@ function backupSettingsSnapshot() {
   };
 }
 
+function backupHealthSettingsSnapshot() {
+  return {
+    weightCheckpointMode: health.settings.weightCheckpointMode,
+    checkpointDayOfWeek: health.settings.checkpointDayOfWeek,
+    targetWeight: health.settings.targetWeight
+  };
+}
+function backupSportSnapshot() {
+  const snapshot = cloneSportData(sport);
+  delete snapshot.plankTime;
+  return snapshot;
+}
 function buildBackupPayload(options = {}) {
-  const payload = {
-    app: 'cards',
-    schema: 5,
-    version: 5,
-    exportedAt: new Date().toISOString(),
-    count: cards.length,
+  const vocabulary = {
     learnedCriterion: {
       minIntervalDays: LEARNED_MIN_INTERVAL,
       minRepetition: LEARNED_MIN_REPETITION
     },
-    cards,
-    activity: activityList(),
-    settings: backupSettingsSnapshot(),
-    sport: cloneSportData(sport)
+    cards: cards.map(card => ({ ...card })),
+    activityLog: activityList()
   };
-  if (Array.isArray(options.audioManifest)) payload.audio = options.audioManifest;
-  return payload;
+  if (Array.isArray(options.audioManifest)) vocabulary.audio = options.audioManifest;
+  return {
+    app: BACKUP_APP,
+    schemaVersion: 2,
+    exportedAt: new Date().toISOString(),
+    count: cards.length,
+    settings: {
+      vocabulary: backupSettingsSnapshot(),
+      sport: {
+        reminders: {
+          plankTime: normalizeSportTime(sport.plankTime, DEFAULT_PLANK_TIME)
+        }
+      },
+      health: backupHealthSettingsSnapshot()
+    },
+    data: {
+      vocabulary,
+      sport: backupSportSnapshot(),
+      health: {
+        weightLogs: health.weightLogs.map(log => JSON.parse(JSON.stringify(log)))
+      }
+    }
+  };
 }
 
 function audioExtensionForMime(mime) {
@@ -3882,16 +4940,19 @@ async function saveExportBlob(blob, filename, mime, shareTitle, shareText) {
 
 async function exportBackup() {
   const hasSport = sport && sport.days && Object.keys(sport.days).length > 0;
-  if (!cards.length && !hasSport) {
-    toast('Пока нечего сохранять — добавьте слова или отметьте тренировки', 'info');
+  const hasHealth = health.weightLogs.length > 0 || health.settings.targetWeight !== null;
+  if (!cards.length && !hasSport && !hasHealth) {
+    toast('Пока нечего сохранять — добавьте слова, отметьте тренировки или запишите вес', 'info', 4000);
     return;
   }
 
-  const filename = `vocab-backup-${localDateStamp()}.json`;
+  const filename = `poglyad-backup-${localDateStamp()}.json`;
   const payload = buildBackupPayload();
   const blob = new Blob([JSON.stringify(payload, null, 2)], { type: 'application/json' });
-  const shareText = `Карточки: ${wordCount(cards.length)}${hasSport ? ', спорт и привычки' : ''}`;
-  const result = await saveExportBlob(blob, filename, 'application/json', 'Резервная копия словаря и спорта', shareText);
+  const shareParts = [`Карточки: ${wordCount(cards.length)}`];
+  if (hasSport) shareParts.push('спорт и привычки');
+  if (hasHealth) shareParts.push('дневник веса');
+  const result = await saveExportBlob(blob, filename, 'application/json', 'Резервная копия Poglyad', shareParts.join(', '));
   if (result === 'cancelled') return;
   markBackupDone();
   if (result === 'shared') toast('Резервная копия сохранена', 'success');
@@ -3933,9 +4994,9 @@ async function exportFullBackup() {
       data: new Blob([JSON.stringify(payload, null, 2)], { type: 'application/json' })
     });
     const zipBlob = await zip.createZip(entries);
-    const filename = `vocab-full-backup-${localDateStamp()}.zip`;
-    const shareText = `Слова, спорт и аудио: ${wordCount(cards.length)}, аудиофайлов: ${manifest.length}`;
-    const result = await saveExportBlob(zipBlob, filename, 'application/zip', 'Полная резервная копия', shareText);
+    const filename = `poglyad-full-backup-${localDateStamp()}.zip`;
+    const shareText = `Poglyad — слова, спорт, вес и аудио: ${wordCount(cards.length)}, аудиофайлов: ${manifest.length}`;
+    const result = await saveExportBlob(zipBlob, filename, 'application/zip', 'Полная резервная копия Poglyad', shareText);
     if (result === 'cancelled') return;
     markBackupDone();
     toast(`Полная копия сохранена: ${manifest.length} ${plural(manifest.length, 'аудиофайл', 'аудиофайла', 'аудиофайлов')}`, 'success', 4000);
@@ -4011,24 +5072,125 @@ function normalizeImportedSettings(raw) {
   };
 }
 
+function asPlainObject(value) {
+  return value && typeof value === 'object' && !Array.isArray(value) ? value : null;
+}
+function backupAudioManifest(parsed) {
+  const obj = asPlainObject(parsed);
+  if (!obj) return null;
+  const data = asPlainObject(obj.data);
+  const vocabulary = data ? asPlainObject(data.vocabulary) : null;
+  if (vocabulary && Array.isArray(vocabulary.audio)) return vocabulary.audio;
+  if (Array.isArray(obj.audio)) return obj.audio;
+  return null;
+}
+function extractBackupEnvelope(parsed) {
+  if (Array.isArray(parsed)) {
+    return {
+      valid: true,
+      v2: false,
+      rawCards: parsed,
+      activityLog: [],
+      settingsVocabulary: null,
+      sportRaw: null,
+      hasSportDomain: false,
+      healthRaw: null,
+      healthSettings: null,
+      hasHealthDomain: false,
+      audioManifest: null
+    };
+  }
+  const obj = asPlainObject(parsed);
+  if (!obj) return { valid: false };
+  const v2 = obj.app === BACKUP_APP || obj.app === 'vocab-sport-pwa' || asNumber(obj.schemaVersion) >= 2;
+  if (v2) {
+    const data = asPlainObject(obj.data);
+    const vocabulary = data ? asPlainObject(data.vocabulary) : null;
+    const settings = asPlainObject(obj.settings);
+    const vocabularySettings = settings ? asPlainObject(settings.vocabulary) : null;
+    const sportSettings = settings ? asPlainObject(settings.sport) : null;
+    const reminders = sportSettings ? asPlainObject(sportSettings.reminders) : null;
+    const healthSettings = settings ? asPlainObject(settings.health) : null;
+    const rawCards = vocabulary && Array.isArray(vocabulary.cards) ? vocabulary.cards : null;
+    const sportRaw = data ? asPlainObject(data.sport) : null;
+    const healthRaw = data ? asPlainObject(data.health) : null;
+    if (!rawCards && !sportRaw && !healthRaw) return { valid: false };
+    const activityLog = vocabulary && Array.isArray(vocabulary.activityLog)
+      ? vocabulary.activityLog
+      : (data && Array.isArray(data.activityLog) ? data.activityLog : []);
+    return {
+      valid: true,
+      v2: true,
+      rawCards: rawCards || [],
+      activityLog,
+      settingsVocabulary: vocabularySettings,
+      sportRaw: sportRaw
+        ? {
+          ...sportRaw,
+          plankTime: normalizeSportTime(
+            reminders ? reminders.plankTime : '',
+            normalizeSportTime(sportRaw.plankTime, DEFAULT_PLANK_TIME)
+          )
+        }
+        : null,
+      hasSportDomain: !!sportRaw,
+      healthRaw,
+      healthSettings,
+      hasHealthDomain: !!healthRaw,
+      audioManifest: backupAudioManifest(obj)
+    };
+  }
+  const rawCards = Array.isArray(obj.cards) ? obj.cards : null;
+  const sportRaw = asPlainObject(obj.sport);
+  if (!rawCards && !sportRaw) return { valid: false };
+  return {
+    valid: true,
+    v2: false,
+    rawCards: rawCards || [],
+    activityLog: Array.isArray(obj.activity) ? obj.activity : (Array.isArray(obj.activityLog) ? obj.activityLog : []),
+    settingsVocabulary: asPlainObject(obj.settings),
+    sportRaw: sportRaw ? { ...sportRaw, plankTime: normalizeSportTime(sportRaw.plankTime, DEFAULT_PLANK_TIME) } : null,
+    hasSportDomain: !!sportRaw,
+    healthRaw: null,
+    healthSettings: null,
+    hasHealthDomain: false,
+    audioManifest: backupAudioManifest(obj)
+  };
+}
 function preparePendingImport(parsed, rawCards, fileName, audioRecords, hasAudioManifest) {
-  const imported = normalizeCards(rawCards);
-  if (!imported.length && !(parsed && parsed.sport)) throw new Error('empty');
-  const rawActivity = Array.isArray(parsed.activity) ? parsed.activity : [];
+  const envelope = extractBackupEnvelope(parsed);
+  if (!envelope.valid) throw new Error('bad-format');
+  const sourceCards = Array.isArray(rawCards) ? rawCards : envelope.rawCards;
+  const imported = normalizeCards(sourceCards || []);
+  const rawActivity = envelope.activityLog;
   const importedActivity = normalizeActivityList(rawActivity);
   const missingLearnedDates = rawActivity
     .filter(item => item && typeof item === 'object' && !hasLearnedCount(item))
     .map(item => String(item.date || ''))
     .filter(isValidDateKey);
-  const importedSport = parsed.sport ? normalizeSportData(parsed.sport, null) : null;
+  const importedSport = envelope.hasSportDomain ? normalizeSportData(envelope.sportRaw, null) : null;
+  let importedHealth = null;
+  if (envelope.hasHealthDomain) {
+    const healthRaw = envelope.healthRaw || {};
+    importedHealth = normalizeHealthData({
+      settings: envelope.healthSettings || (healthRaw ? healthRaw.settings : null) || {},
+      weightLogs: Array.isArray(healthRaw.weightLogs) ? healthRaw.weightLogs : [],
+      updatedAt: asNumber(healthRaw.updatedAt)
+    });
+  }
+  if (!imported.length && !importedActivity.length && !importedSport && !importedHealth) throw new Error('empty');
   return {
     cards: imported,
-    total: rawCards.length,
+    total: (sourceCards || []).length,
     fileName,
     activity: importedActivity,
     missingLearnedDates,
     sport: importedSport,
-    settings: normalizeImportedSettings(parsed.settings),
+    health: importedHealth,
+    hasHealthDomain: envelope.hasHealthDomain,
+    hasActivityDomain: envelope.v2 || rawActivity.length > 0,
+    backupVersion: envelope.v2 ? 2 : 0,
+    settings: normalizeImportedSettings(envelope.settingsVocabulary),
     audioRecords: Array.isArray(audioRecords) ? audioRecords : [],
     hasAudioManifest: hasAudioManifest === true
   };
@@ -4039,10 +5201,15 @@ function showImportDialog(data) {
   const parts = [`распознано ${cardCount(data.cards.length)} из ${data.total}`];
   if (data.activity.length) parts.push(`дней активности: ${data.activity.length}`);
   if (data.sport) parts.push(`дней спорта: ${Object.keys(data.sport.days).length}`);
+  if (data.hasHealthDomain && data.health) parts.push(`записей веса: ${data.health.weightLogs.length}`);
   if (data.hasAudioManifest) parts.push(`аудиофайлов: ${data.audioRecords.length}`);
   $('#importSummary').textContent = `Файл «${data.fileName}»: ${parts.join(', ')}.`;
-  $('#importWarning').textContent = cards.length
-    ? `В текущей базе ${cardCount(cards.length)}. «Объединить» сохранит текущие настройки, расписание и напоминания, а совпадения обновит по более свежим данным. «Перезаписать» заменит базу данными из файла.`
+  const hasLocal = cards.length > 0
+    || health.weightLogs.length > 0
+    || health.settings.targetWeight !== null
+    || !!(sport && sport.days && Object.keys(sport.days).length);
+  $('#importWarning').textContent = hasLocal
+    ? `В текущей базе ${cardCount(cards.length)}. «Объединить» сохранит текущие настройки, расписание и напоминания, а совпадения обновит по более свежим данным; записи веса объединятся по датам. «Перезаписать» заменит базу данными из файла.`
     : 'Текущая база пуста. «Объединить» и «Перезаписать» дадут почти одинаковый результат.';
   const dialog = $('#importDialog');
   stopPlayback();
@@ -4060,20 +5227,15 @@ async function handleImportFile(file) {
   try {
     const text = await readFileText(file);
     const parsed = JSON.parse(text);
-    const rawCards = Array.isArray(parsed)
-      ? parsed
-      : (parsed && Array.isArray(parsed.cards) ? parsed.cards : null);
-    if (!rawCards) throw new Error('bad-format');
-    const data = preparePendingImport(parsed, rawCards, file.name, [], false);
-    if (!data.cards.length && !data.sport) throw new Error('empty');
+    const data = preparePendingImport(parsed, null, file.name, [], false);
     showImportDialog(data);
   } catch (error) {
     toast('Не удалось прочитать файл. Нужен JSON, созданный этим приложением.', 'error', 5000);
   }
 }
 
-function buildAudioRecordsFromZip(parsed, files) {
-  const manifest = parsed && Array.isArray(parsed.audio) ? parsed.audio : [];
+function buildAudioRecordsFromZip(parsed, files, manifestOverride) {
+  const manifest = Array.isArray(manifestOverride) ? manifestOverride : (backupAudioManifest(parsed) || []);
   const records = [];
   for (const entry of manifest) {
     if (!entry || typeof entry !== 'object') continue;
@@ -4121,12 +5283,10 @@ async function handleImportZipFile(file) {
     const backupBytes = files.get('backup.json');
     if (!backupBytes) throw new Error('bad-format');
     const parsed = JSON.parse(new TextDecoder('utf-8').decode(backupBytes));
-    const rawCards = parsed && Array.isArray(parsed.cards) ? parsed.cards : null;
-    if (!rawCards) throw new Error('bad-format');
-    const hasAudioManifest = !!parsed && Array.isArray(parsed.audio);
-    const audioRecords = hasAudioManifest ? buildAudioRecordsFromZip(parsed, files) : [];
-    const data = preparePendingImport(parsed, rawCards, file.name, audioRecords, hasAudioManifest);
-    if (!data.cards.length && !data.sport) throw new Error('empty');
+    const manifest = backupAudioManifest(parsed);
+    const hasAudioManifest = Array.isArray(manifest);
+    const audioRecords = hasAudioManifest ? buildAudioRecordsFromZip(parsed, files, manifest) : [];
+    const data = preparePendingImport(parsed, null, file.name, audioRecords, hasAudioManifest);
     showImportDialog(data);
   } catch (error) {
     console.warn('Не удалось прочитать ZIP-архив:', error);
@@ -4152,6 +5312,9 @@ function mergeImport() {
     mergeSportData(data.sport);
     saveSport();
   }
+  if (data.health) {
+    mergeHealthData(data.health);
+  }
   if (data.audioRecords.length) {
     importAudioRecordsWithMerge(data.audioRecords).catch(error => {
       console.warn('Не удалось импортировать аудио:', error);
@@ -4162,6 +5325,7 @@ function mergeImport() {
   const parts = [`добавлено ${result.added}`, `обновлено ${result.updated}`];
   if (data.activity.length) parts.push(`дней активности: ${data.activity.length}`);
   if (data.sport) parts.push(`дней спорта: ${Object.keys(data.sport.days).length}`);
+  if (data.health) parts.push(`записей веса: ${data.health.weightLogs.length}`);
   if (data.audioRecords.length) parts.push(`аудио: ${data.audioRecords.length}`);
   toast(`Импорт: ${parts.join(', ')}`, 'success', 4000);
 }
@@ -4173,8 +5337,8 @@ async function importAudioRecordsWithMerge(incoming) {
   let failed = false;
   for (const record of incoming) {
     if (!validIds.has(String(record.cardId))) continue;
-    const current = existing.get(String(record.cardId));
-    if (current && asNumber(record.updatedAt) <= asNumber(current.updatedAt)) continue;
+    const currentRecord = existing.get(String(record.cardId));
+    if (currentRecord && asNumber(record.updatedAt) <= asNumber(currentRecord.updatedAt)) continue;
     try {
       await putAudioRecord(record);
       changed = true;
@@ -4209,15 +5373,16 @@ function replaceImport() {
   pendingImport = null;
   $('#importDialog').close();
   const sportNote = data.sport ? ' Расписание, спорт и привычки тоже будут заменены.' : '';
+  const healthNote = data.hasHealthDomain ? ' Дневник веса тоже будет заменён.' : '';
   const audioNote = data.hasAudioManifest ? ' Аудиофайлы будут заменены данными из архива.' : ' Аудио карточек для оставшихся слов сохранится.';
   openConfirm(
     'Перезаписать базу?',
-    `Текущие карточки (${cardCount(cards.length)}) будут заменены данными из файла (${cardCount(data.cards.length)}).${sportNote}${audioNote} Рекомендуем сначала сохранить копию.`,
+    `Текущие карточки (${cardCount(cards.length)}) будут заменены данными из файла (${cardCount(data.cards.length)}).${sportNote}${healthNote}${audioNote} Рекомендуем сначала сохранить копию.`,
     'Перезаписать',
     async () => {
       cards = data.cards.map(card => ({ ...card }));
       saveCards();
-      if (data.activity.length) {
+      if (data.activity.length || data.hasActivityDomain) {
         replaceActivityRecords(data.activity);
         backfillLearnedCounts(new Set(data.missingLearnedDates || []));
         persistActivityRecords(activityList(), { replace: true });
@@ -4242,8 +5407,13 @@ function replaceImport() {
         scheduleEditorBuilt = false;
         scheduleEditorDirty = false;
       }
+      if (data.hasHealthDomain) {
+        applyHealthReplacement(data.health);
+      }
       afterBulkChange();
-      toast(`База заменена: ${cardCount(cards.length)}`, 'success', 3500);
+      const replacedParts = [cardCount(cards.length)];
+      if (data.hasHealthDomain) replacedParts.push(`записей веса: ${health.weightLogs.length}`);
+      toast(`База заменена: ${replacedParts.join(', ')}`, 'success', 3500);
     },
     true
   );
@@ -4449,6 +5619,67 @@ function bindEvents() {
     newCardId = null;
   });
 
+  /* Вес и замеры */
+  $('#weightPeriods')?.addEventListener('click', event => {
+    const button = event.target instanceof Element ? event.target.closest('[data-weight-period]') : null;
+    if (!button) return;
+    const period = button.dataset.weightPeriod;
+    if (!Object.prototype.hasOwnProperty.call(WEIGHT_PERIOD_LABELS, period) || weightPeriod === period) return;
+    weightPeriod = period;
+    renderWeight();
+  });
+  $('#weightChart')?.addEventListener('click', event => {
+    const point = event.target instanceof Element ? event.target.closest('[data-weight-point]') : null;
+    if (!point) return;
+    selectWeightPoint(point.getAttribute('data-weight-point'));
+  });
+  $('#weightChart')?.addEventListener('keydown', event => {
+    if (event.key !== 'Enter' && event.key !== ' ') return;
+    const point = event.target instanceof Element ? event.target.closest('[data-weight-point]') : null;
+    if (!point) return;
+    event.preventDefault();
+    selectWeightPoint(point.getAttribute('data-weight-point'));
+  });
+  $('#weightForm')?.addEventListener('submit', event => {
+    event.preventDefault();
+    saveWeightFromForm();
+  });
+  $('#weightForm')?.addEventListener('input', event => {
+    const error = $('#weightFormError');
+    if (error) error.textContent = '';
+    if (event.target && event.target.id === 'weightDateInput') updateWeightFormHint();
+  });
+  $('#weightDateInput')?.addEventListener('change', updateWeightFormHint);
+  $('#weightCancelEdit')?.addEventListener('click', () => {
+    resetWeightForm();
+    renderWeight();
+  });
+  $('#weightShowAll')?.addEventListener('click', () => {
+    weightShowAll = !weightShowAll;
+    renderWeightList();
+  });
+  $$('#weightMode [data-weight-mode]').forEach(button => {
+    button.addEventListener('click', () => setWeightCheckpointMode(button.dataset.weightMode));
+  });
+  $('#weightWeekday')?.addEventListener('change', event => {
+    setWeightCheckpointDay(event.target.value);
+  });
+  $('#weightTargetInput')?.addEventListener('change', applyWeightTargetFromInput);
+  $('#weightTargetInput')?.addEventListener('keydown', event => {
+    if (event.key === 'Enter') {
+      event.preventDefault();
+      applyWeightTargetFromInput();
+    }
+  });
+  window.addEventListener('resize', () => {
+    if (weightResizeTimer) clearTimeout(weightResizeTimer);
+    weightResizeTimer = setTimeout(() => {
+      weightResizeTimer = null;
+      const sportHost = $('#moreSport');
+      if (sportHost && !sportHost.hidden) renderWeightChart();
+    }, 120);
+  });
+
   /* Спорт и привычки */
   $$('#moreTabs [data-more-tab]').forEach(button => {
     button.addEventListener('click', () => setMoreTab(button.dataset.moreTab));
@@ -4563,6 +5794,7 @@ async function init() {
   await loadAudioIndex();
   loadData();
   loadSport();
+  loadHealth();
   await loadActivity();
   bindEvents();
   applyTheme();
