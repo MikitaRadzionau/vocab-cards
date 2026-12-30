@@ -1,0 +1,121 @@
+{
+  "app": "poglyad",
+  "schemaVersion": 2,
+  "exportedAt": "2026-12-31T00:00:00.000Z",
+  "count": 0,
+  "settings": {
+    "vocabulary": {
+      "theme": "auto",
+      "autoSpeak": false,
+      "trainingMode": "normal"
+    },
+    "sport": {
+      "reminders": {
+        "plankTime": "08:00"
+      }
+    },
+    "health": {
+      "weightCheckpointMode": "weekly",
+      "checkpointDayOfWeek": 1,
+      "targetWeight": null
+    }
+  },
+  "data": {
+    "vocabulary": {
+      "learnedCriterion": {
+        "minIntervalDays": 7,
+        "minRepetition": 2
+      },
+      "cards": [],
+      "activityLog": []
+    },
+    "sport": {
+      "version": 1,
+      "startDate": "",
+      "schedule": [
+        {
+          "kind": "workout",
+          "title": "Спина, плечи и осанка",
+          "time": "18:00"
+        },
+        {
+          "kind": "rest",
+          "title": "Отдых",
+          "time": "18:00"
+        },
+        {
+          "kind": "workout",
+          "title": "Грудь, трицепс, плечи, пресс",
+          "time": "18:00"
+        },
+        {
+          "kind": "rest",
+          "title": "Отдых",
+          "time": "18:00"
+        },
+        {
+          "kind": "workout",
+          "title": "Ноги и ягодицы",
+          "time": "18:00"
+        },
+        {
+          "kind": "workout",
+          "title": "Растяжка / йога",
+          "time": "18:00"
+        },
+        {
+          "kind": "rest",
+          "title": "Отдых",
+          "time": "18:00"
+        }
+      ],
+      "scheduleHistory": [
+        {
+          "from": "1970-01-01",
+          "schedule": [
+            {
+              "kind": "workout",
+              "title": "Спина, плечи и осанка",
+              "time": "18:00"
+            },
+            {
+              "kind": "rest",
+              "title": "Отдых",
+              "time": "18:00"
+            },
+            {
+              "kind": "workout",
+              "title": "Грудь, трицепс, плечи, пресс",
+              "time": "18:00"
+            },
+            {
+              "kind": "rest",
+              "title": "Отдых",
+              "time": "18:00"
+            },
+            {
+              "kind": "workout",
+              "title": "Ноги и ягодицы",
+              "time": "18:00"
+            },
+            {
+              "kind": "workout",
+              "title": "Растяжка / йога",
+              "time": "18:00"
+            },
+            {
+              "kind": "rest",
+              "title": "Отдых",
+              "time": "18:00"
+            }
+          ]
+        }
+      ],
+      "days": {},
+      "updatedAt": 0
+    },
+    "health": {
+      "weightLogs": []
+    }
+  }
+}
