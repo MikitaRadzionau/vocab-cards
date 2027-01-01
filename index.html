@@ -27,7 +27,7 @@
 <link rel="manifest" href="./manifest.webmanifest">
 <link rel="icon" type="image/png" sizes="192x192" href="./icons/icon-192.png">
 <link rel="apple-touch-icon" href="./icons/icon-192.png">
-<link rel="stylesheet" href="./style.css?v=2.8">
+<link rel="stylesheet" href="./style.css?v=3.0">
 <title>Poglyad — слова, спорт и вес</title>
 </head>
 <body>
@@ -122,7 +122,7 @@
           <button type="button" id="installBtn" class="btn secondary block" hidden>Установить на устройство</button>
           <p class="muted small-text">Работает офлайн. Данные хранятся только на этом устройстве — делайте резервные копии.</p>
           <p class="muted small-text">На iPhone установка: «Поделиться» → «На экран „Домой“».</p>
-          <p class="muted small-text">Версия 2.8 · Poglyad: слова, спорт, экзамены, привычки и дневник веса</p>
+          <p class="muted small-text">Версия 3.0 · Poglyad: слова, спорт, экзамены, привычки и дневник веса</p>
         </div>
       </details>
     </section>
@@ -477,29 +477,15 @@
 
   <section id="view-exams" hidden>
     <div class="exam-tab-panel" data-exam-panel="training">
-      <h2>Тренировка</h2>
-      <div class="empty-state compact">
-        <div class="empty-icon" aria-hidden="true">?</div>
-        <h2>Экзамены скоро</h2>
-        <p>Здесь появится режим обучения по билетам, тестам и практическим заданиям.</p>
-      </div>
+      <div id="examTraining"></div>
     </div>
     <div class="exam-tab-panel" data-exam-panel="decks" hidden>
-      <h2>Колоды</h2>
-      <div class="empty-state compact">
-        <div class="empty-icon" aria-hidden="true">☰</div>
-        <h2>Колоды скоро</h2>
-        <p>Здесь можно будет подключать JSON-колоды, демо-наборы и выбирать активную колоду.</p>
-      </div>
+      <div id="examDecks"></div>
     </div>
     <div class="exam-tab-panel" data-exam-panel="stats" hidden>
-      <h2>Статистика</h2>
-      <div class="empty-state compact">
-        <div class="empty-icon" aria-hidden="true">≋</div>
-        <h2>Статистика скоро</h2>
-        <p>Здесь появится прогресс по колодам, результаты экзаменов и история попыток.</p>
-      </div>
+      <div id="examStats"></div>
     </div>
+    <input type="file" id="examDeckInput" accept=".json,application/json" hidden>
   </section>
 </main>
 
@@ -591,14 +577,14 @@
 <div id="toastHost" class="toast-host" aria-live="polite" aria-atomic="true"></div>
 
 <noscript><p class="noscript">Для работы приложения нужен JavaScript.</p></noscript>
-<script defer src="./backup-zip.js?v=2.8"></script>
-<script defer src="./js/core.js?v=2.8"></script>
-<script defer src="./js/storage.js?v=2.8"></script>
-<script defer src="./js/backup.js?v=2.8"></script>
-<script defer src="./js/words.js?v=2.8"></script>
-<script defer src="./js/sport.js?v=2.8"></script>
-<script defer src="./js/exams.js?v=2.8"></script>
-<script defer src="./js/launcher.js?v=2.8"></script>
-<script defer src="./js/app.js?v=2.8"></script>
+<script defer src="./backup-zip.js?v=3.0"></script>
+<script defer src="./js/core.js?v=3.0"></script>
+<script defer src="./js/storage.js?v=3.0"></script>
+<script defer src="./js/backup.js?v=3.0"></script>
+<script defer src="./js/words.js?v=3.0"></script>
+<script defer src="./js/sport.js?v=3.0"></script>
+<script defer src="./js/exams.js?v=3.0"></script>
+<script defer src="./js/launcher.js?v=3.0"></script>
+<script defer src="./js/app.js?v=3.0"></script>
 </body>
 </html>

@@ -1,6 +1,6 @@
 {
   "app": "poglyad",
-  "schemaVersion": 2,
+  "schemaVersion": 3,
   "exportedAt": "2026-12-31T00:00:00.000Z",
   "count": 0,
   "settings": {
@@ -116,6 +116,13 @@
     },
     "health": {
       "weightLogs": []
+    },
+    "exams": {
+      "version": 1,
+      "activeDeckId": null,
+      "decks": [],
+      "progress": [],
+      "attempts": []
     }
   }
 }

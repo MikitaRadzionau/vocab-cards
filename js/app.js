@@ -437,7 +437,9 @@ async function init() {
   loadSport();
   loadHealth();
   await loadActivity();
+  if (typeof loadExams === 'function') await loadExams();
   bindEvents();
+  if (typeof initExamsEvents === 'function') initExamsEvents();
   applyTheme();
   updateStats();
   renderSettings();

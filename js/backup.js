@@ -39,6 +39,22 @@ function snoozeBackup() {
 }
 
 /* ===== Экспорт ===== */
+function getExamsBackupData() {
+  const examsModule = PG.getModule('exams');
+  if (!examsModule || typeof examsModule.getBackupData !== 'function') {
+    return { version: 1, activeDeckId: null, decks: [], progress: [], attempts: [] };
+  }
+  const data = examsModule.getBackupData();
+  if (!data || typeof data !== 'object' || Array.isArray(data)) {
+    return { version: 1, activeDeckId: null, decks: [], progress: [], attempts: [] };
+  }
+  return data;
+}
+function hasExamsModuleData() {
+  const examsModule = PG.getModule('exams');
+  return !!(examsModule && typeof examsModule.hasData === 'function' && examsModule.hasData());
+}
+
 function buildBackupPayload(options = {}) {
   const wordsModule = PG.getModule('words');
   const sportModule = PG.getModule('sport');
@@ -46,7 +62,7 @@ function buildBackupPayload(options = {}) {
   const sportBackup = sportModule.getBackupData();
   return {
     app: BACKUP_APP,
-    schemaVersion: 2,
+    schemaVersion: 3,
     exportedAt: new Date().toISOString(),
     count: wordsBackup.count,
     settings: {
@@ -57,7 +73,8 @@ function buildBackupPayload(options = {}) {
     data: {
       vocabulary: wordsBackup.data,
       sport: sportBackup.data.sport,
-      health: sportBackup.data.health
+      health: sportBackup.data.health,
+      exams: getExamsBackupData()
     }
   };
 }
@@ -107,8 +124,9 @@ async function exportBackup() {
   const sportModule = PG.getModule('sport');
   const hasSport = sportModule.hasSportData();
   const hasHealth = sportModule.hasHealthData();
-  if (!wordsModule.hasData() && !hasSport && !hasHealth) {
-    toast('Пока нечего сохранять — добавьте слова, отметьте тренировки или запишите вес', 'info', 4000);
+  const hasExams = hasExamsModuleData();
+  if (!wordsModule.hasData() && !hasSport && !hasHealth && !hasExams) {
+    toast('Пока нечего сохранять — добавьте слова, отметьте тренировки, запишите вес или загрузите колоду экзаменов', 'info', 4000);
     return;
   }
 
@@ -118,6 +136,7 @@ async function exportBackup() {
   const shareParts = [`Карточки: ${wordCount(wordsModule.getCount())}`];
   if (hasSport) shareParts.push('спорт и привычки');
   if (hasHealth) shareParts.push('дневник веса');
+  if (hasExams) shareParts.push('экзамены');
   const result = await saveExportBlob(blob, filename, 'application/json', 'Резервная копия Poglyad', shareParts.join(', '));
   if (result === 'cancelled') return;
   markBackupDone();
@@ -161,7 +180,7 @@ async function exportFullBackup() {
     });
     const zipBlob = await zip.createZip(entries);
     const filename = `poglyad-full-backup-${localDateStamp()}.zip`;
-    const shareText = `Poglyad — слова, спорт, вес и аудио: ${wordCount(PG.getModule('words').getCount())}, аудиофайлов: ${manifest.length}`;
+    const shareText = `Poglyad — слова, спорт, вес, экзамены и аудио: ${wordCount(PG.getModule('words').getCount())}, аудиофайлов: ${manifest.length}`;
     const result = await saveExportBlob(zipBlob, filename, 'application/zip', 'Полная резервная копия Poglyad', shareText);
     if (result === 'cancelled') return;
     markBackupDone();
@@ -255,6 +274,7 @@ function extractBackupEnvelope(parsed) {
     return {
       valid: true,
       v2: false,
+      backupVersion: 0,
       rawCards: parsed,
       activityLog: [],
       settingsVocabulary: null,
@@ -263,6 +283,8 @@ function extractBackupEnvelope(parsed) {
       healthRaw: null,
       healthSettings: null,
       hasHealthDomain: false,
+      examsRaw: null,
+      hasExamsDomain: false,
       audioManifest: null
     };
   }
@@ -280,13 +302,16 @@ function extractBackupEnvelope(parsed) {
     const rawCards = vocabulary && Array.isArray(vocabulary.cards) ? vocabulary.cards : null;
     const sportRaw = data ? asPlainObject(data.sport) : null;
     const healthRaw = data ? asPlainObject(data.health) : null;
-    if (!rawCards && !sportRaw && !healthRaw) return { valid: false };
+    const examsRaw = data ? asPlainObject(data.exams) : null;
+    if (!rawCards && !sportRaw && !healthRaw && !examsRaw) return { valid: false };
     const activityLog = vocabulary && Array.isArray(vocabulary.activityLog)
       ? vocabulary.activityLog
       : (data && Array.isArray(data.activityLog) ? data.activityLog : []);
+    const backupVersion = obj.app === BACKUP_APP && asNumber(obj.schemaVersion) >= 3 ? 3 : 2;
     return {
       valid: true,
       v2: true,
+      backupVersion,
       rawCards: rawCards || [],
       activityLog,
       settingsVocabulary: vocabularySettings,
@@ -303,6 +328,9 @@ function extractBackupEnvelope(parsed) {
       healthRaw,
       healthSettings,
       hasHealthDomain: !!healthRaw,
+      examsRaw,
+      hasExamsDomain: !!examsRaw,
+      hasCardsDomain: rawCards !== null,
       audioManifest: backupAudioManifest(obj)
     };
   }
@@ -312,6 +340,7 @@ function extractBackupEnvelope(parsed) {
   return {
     valid: true,
     v2: false,
+    backupVersion: 0,
     rawCards: rawCards || [],
     activityLog: Array.isArray(obj.activity) ? obj.activity : (Array.isArray(obj.activityLog) ? obj.activityLog : []),
     settingsVocabulary: asPlainObject(obj.settings),
@@ -320,6 +349,9 @@ function extractBackupEnvelope(parsed) {
     healthRaw: null,
     healthSettings: null,
     hasHealthDomain: false,
+    examsRaw: null,
+    hasExamsDomain: false,
+    hasCardsDomain: rawCards !== null,
     audioManifest: backupAudioManifest(obj)
   };
 }
@@ -344,7 +376,12 @@ function preparePendingImport(parsed, rawCards, fileName, audioRecords, hasAudio
       updatedAt: asNumber(healthRaw.updatedAt)
     });
   }
-  if (!imported.length && !importedActivity.length && !importedSport && !importedHealth) throw new Error('empty');
+  const importedExams = envelope.hasExamsDomain
+    ? (typeof normalizeExamsBackup === 'function'
+      ? normalizeExamsBackup(envelope.examsRaw)
+      : { version: 1, activeDeckId: null, decks: [], progress: [], attempts: [] })
+    : null;
+  if (!imported.length && !importedActivity.length && !importedSport && !importedHealth && !importedExams) throw new Error('empty');
   return {
     cards: imported,
     total: (sourceCards || []).length,
@@ -354,8 +391,12 @@ function preparePendingImport(parsed, rawCards, fileName, audioRecords, hasAudio
     sport: importedSport,
     health: importedHealth,
     hasHealthDomain: envelope.hasHealthDomain,
+    exams: importedExams,
+    hasExamsDomain: envelope.hasExamsDomain,
+    hasSportDomain: envelope.hasSportDomain,
+    hasCardsDomain: envelope.hasCardsDomain !== false,
     hasActivityDomain: envelope.v2 || rawActivity.length > 0,
-    backupVersion: envelope.v2 ? 2 : 0,
+    backupVersion: envelope.backupVersion || (envelope.v2 ? 2 : 0),
     settings: normalizeImportedSettings(envelope.settingsVocabulary),
     audioRecords: Array.isArray(audioRecords) ? audioRecords : [],
     hasAudioManifest: hasAudioManifest === true
@@ -364,20 +405,30 @@ function preparePendingImport(parsed, rawCards, fileName, audioRecords, hasAudio
 
 function showImportDialog(data) {
   pendingImport = data;
-  const parts = [`распознано ${cardCount(data.cards.length)} из ${data.total}`];
+  const parts = [];
+  if (data.hasCardsDomain !== false) parts.push(`распознано ${cardCount(data.cards.length)} из ${data.total}`);
   if (data.activity.length) parts.push(`дней активности: ${data.activity.length}`);
   if (data.sport) parts.push(`дней спорта: ${Object.keys(data.sport.days).length}`);
   if (data.hasHealthDomain && data.health) parts.push(`записей веса: ${data.health.weightLogs.length}`);
+  if (data.hasExamsDomain && data.exams) parts.push(`колод экзаменов: ${data.exams.decks.length}`);
   if (data.hasAudioManifest) parts.push(`аудиофайлов: ${data.audioRecords.length}`);
+  if (!parts.length) parts.push(`распознано ${cardCount(data.cards.length)} из ${data.total}`);
   $('#importSummary').textContent = `Файл «${data.fileName}»: ${parts.join(', ')}.`;
   const wordsModule = PG.getModule('words');
   const sportModule = PG.getModule('sport');
   const localCards = wordsModule.getCount();
+  const localExams = hasExamsModuleData();
   const hasLocal = wordsModule.hasData()
     || sportModule.hasSportData()
-    || sportModule.hasHealthData();
+    || sportModule.hasHealthData()
+    || localExams;
+  const examsNote = localExams
+    ? (data.hasExamsDomain
+      ? ' Колоды экзаменов тоже будут заменены.'
+      : ' Текущие колоды экзаменов сохранятся: в файле их нет.')
+    : '';
   $('#importWarning').textContent = hasLocal
-    ? `В текущей базе ${cardCount(localCards)}. «Объединить» сохранит текущие настройки, расписание и напоминания, а совпадения обновит по более свежим данным; записи веса объединятся по датам. «Перезаписать» заменит базу данными из файла.`
+    ? `В текущей базе ${cardCount(localCards)}. «Объединить» сохранит текущие настройки, расписание и напоминания, а совпадения обновит по более свежим данным; записи веса объединятся по датам, колоды экзаменов и прогресс — по более свежим данным. «Перезаписать» заменит базу данными из файла.${examsNote}`
     : 'Текущая база пуста. «Объединить» и «Перезаписать» дадут почти одинаковый результат.';
   const dialog = $('#importDialog');
   stopPlayback();
@@ -462,7 +513,7 @@ async function handleImportZipFile(file) {
   }
 }
 
-function mergeImport() {
+async function mergeImport() {
   if (!pendingImport) return;
   const data = pendingImport;
   pendingImport = null;
@@ -470,6 +521,15 @@ function mergeImport() {
 
   const result = PG.getModule('words').applyBackup(data, 'merge');
   PG.getModule('sport').applyBackup(data, 'merge');
+  const examsModule = PG.getModule('exams');
+  let examsResult = null;
+  if (examsModule && typeof examsModule.applyBackup === 'function') {
+    try {
+      examsResult = await examsModule.applyBackup(data, 'merge');
+    } catch (error) {
+      console.warn('Не удалось импортировать экзамены:', error);
+    }
+  }
   if (data.audioRecords.length) {
     importAudioRecordsWithMerge(data.audioRecords).catch(error => {
       console.warn('Не удалось импортировать аудио:', error);
@@ -481,6 +541,10 @@ function mergeImport() {
   if (data.activity.length) parts.push(`дней активности: ${data.activity.length}`);
   if (data.sport) parts.push(`дней спорта: ${Object.keys(data.sport.days).length}`);
   if (data.health) parts.push(`записей веса: ${data.health.weightLogs.length}`);
+  if (examsResult && examsResult.applied
+    && (examsResult.added || examsResult.updated || examsResult.attemptsAdded || examsResult.attemptsUpdated)) {
+    parts.push(`колод экзаменов: +${examsResult.added || 0}, обновлено ${examsResult.updated || 0}, попыток +${examsResult.attemptsAdded || 0}`);
+  }
   if (data.audioRecords.length) parts.push(`аудио: ${data.audioRecords.length}`);
   toast(`Импорт: ${parts.join(', ')}`, 'success', 4000);
 }
@@ -529,10 +593,13 @@ function replaceImport() {
   $('#importDialog').close();
   const sportNote = data.sport ? ' Расписание, спорт и привычки тоже будут заменены.' : '';
   const healthNote = data.hasHealthDomain ? ' Дневник веса тоже будет заменён.' : '';
+  const examsNote = data.hasExamsDomain
+    ? ' Колоды экзаменов, прогресс и попытки тоже будут заменены.'
+    : (hasExamsModuleData() ? ' Текущие колоды экзаменов сохранятся: в файле их нет.' : '');
   const audioNote = data.hasAudioManifest ? ' Аудиофайлы будут заменены данными из архива.' : ' Аудио карточек для оставшихся слов сохранится.';
   openConfirm(
     'Перезаписать базу?',
-    `Текущие карточки (${cardCount(PG.getModule('words').getCount())}) будут заменены данными из файла (${cardCount(data.cards.length)}).${sportNote}${healthNote}${audioNote} Рекомендуем сначала сохранить копию.`,
+    `Текущие карточки (${cardCount(PG.getModule('words').getCount())}) будут заменены данными из файла (${cardCount(data.cards.length)}).${sportNote}${healthNote}${examsNote}${audioNote} Рекомендуем сначала сохранить копию.`,
     'Перезаписать',
     async () => {
       const wordsModule = PG.getModule('words');
@@ -553,9 +620,22 @@ function replaceImport() {
         saveMeta();
       }
       sportModule.applyBackup(data, 'replace');
+      // В v2-бэкапах нет раздела экзаменов: при перезаписи из такого файла
+      // текущие колоды, прогресс и попытки сохраняются. Очищаем/заменяем только
+      // если в файле есть data.exams (v3).
+      const examsModule = PG.getModule('exams');
+      let examsResult = null;
+      if (data.hasExamsDomain && examsModule && typeof examsModule.applyBackup === 'function') {
+        try {
+          examsResult = await examsModule.applyBackup(data, 'replace');
+        } catch (error) {
+          console.warn('Не удалось заменить экзамены:', error);
+        }
+      }
       PG.afterDataChange();
       const replacedParts = [cardCount(wordsModule.getCount())];
       if (data.hasHealthDomain) replacedParts.push(`записей веса: ${health.weightLogs.length}`);
+      if (examsResult && examsResult.applied) replacedParts.push(`колод экзаменов: ${examsResult.decks || 0}`);
       toast(`База заменена: ${replacedParts.join(', ')}`, 'success', 3500);
     },
     true

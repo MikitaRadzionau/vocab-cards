@@ -1,6 +1,6 @@
 // Офлайн-кэш. При изменении файлов увеличьте версию в CACHE и ASSET_VERSION.
-const CACHE = 'poglyad-v16';
-const ASSET_VERSION = '2.8';
+const CACHE = 'poglyad-v17';
+const ASSET_VERSION = '3.0';
 const ASSETS = [
   './',
   './index.html',
@@ -14,6 +14,8 @@ const ASSETS = [
   `./js/exams.js?v=${ASSET_VERSION}`,
   `./js/launcher.js?v=${ASSET_VERSION}`,
   `./js/app.js?v=${ASSET_VERSION}`,
+  './exams/ielts-mini.json',
+  './exams/session-tickets.json',
   './manifest.webmanifest',
   './icons/icon-192.png',
   './icons/icon-512.png'
