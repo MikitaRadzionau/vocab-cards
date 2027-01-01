@@ -39,56 +39,25 @@ function snoozeBackup() {
 }
 
 /* ===== Экспорт ===== */
-function backupSettingsSnapshot() {
-  return {
-    theme: meta.theme,
-    autoSpeak: meta.autoSpeak === true,
-    trainingMode: meta.trainingMode === 'listening' ? 'listening' : 'normal'
-  };
-}
-
-function backupHealthSettingsSnapshot() {
-  return {
-    weightCheckpointMode: health.settings.weightCheckpointMode,
-    checkpointDayOfWeek: health.settings.checkpointDayOfWeek,
-    targetWeight: health.settings.targetWeight
-  };
-}
-function backupSportSnapshot() {
-  const snapshot = cloneSportData(sport);
-  delete snapshot.plankTime;
-  return snapshot;
-}
 function buildBackupPayload(options = {}) {
-  const vocabulary = {
-    learnedCriterion: {
-      minIntervalDays: LEARNED_MIN_INTERVAL,
-      minRepetition: LEARNED_MIN_REPETITION
-    },
-    cards: cards.map(card => ({ ...card })),
-    activityLog: activityList()
-  };
-  if (Array.isArray(options.audioManifest)) vocabulary.audio = options.audioManifest;
+  const wordsModule = PG.getModule('words');
+  const sportModule = PG.getModule('sport');
+  const wordsBackup = wordsModule.getBackupData(options);
+  const sportBackup = sportModule.getBackupData();
   return {
     app: BACKUP_APP,
     schemaVersion: 2,
     exportedAt: new Date().toISOString(),
-    count: cards.length,
+    count: wordsBackup.count,
     settings: {
-      vocabulary: backupSettingsSnapshot(),
-      sport: {
-        reminders: {
-          plankTime: normalizeSportTime(sport.plankTime, DEFAULT_PLANK_TIME)
-        }
-      },
-      health: backupHealthSettingsSnapshot()
+      vocabulary: wordsBackup.settings,
+      sport: sportBackup.settings.sport,
+      health: sportBackup.settings.health
     },
     data: {
-      vocabulary,
-      sport: backupSportSnapshot(),
-      health: {
-        weightLogs: health.weightLogs.map(log => JSON.parse(JSON.stringify(log)))
-      }
+      vocabulary: wordsBackup.data,
+      sport: sportBackup.data.sport,
+      health: sportBackup.data.health
     }
   };
 }
@@ -134,9 +103,11 @@ async function saveExportBlob(blob, filename, mime, shareTitle, shareText) {
 }
 
 async function exportBackup() {
-  const hasSport = sport && sport.days && Object.keys(sport.days).length > 0;
-  const hasHealth = health.weightLogs.length > 0 || health.settings.targetWeight !== null;
-  if (!cards.length && !hasSport && !hasHealth) {
+  const wordsModule = PG.getModule('words');
+  const sportModule = PG.getModule('sport');
+  const hasSport = sportModule.hasSportData();
+  const hasHealth = sportModule.hasHealthData();
+  if (!wordsModule.hasData() && !hasSport && !hasHealth) {
     toast('Пока нечего сохранять — добавьте слова, отметьте тренировки или запишите вес', 'info', 4000);
     return;
   }
@@ -144,7 +115,7 @@ async function exportBackup() {
   const filename = `poglyad-backup-${localDateStamp()}.json`;
   const payload = buildBackupPayload();
   const blob = new Blob([JSON.stringify(payload, null, 2)], { type: 'application/json' });
-  const shareParts = [`Карточки: ${wordCount(cards.length)}`];
+  const shareParts = [`Карточки: ${wordCount(wordsModule.getCount())}`];
   if (hasSport) shareParts.push('спорт и привычки');
   if (hasHealth) shareParts.push('дневник веса');
   const result = await saveExportBlob(blob, filename, 'application/json', 'Резервная копия Poglyad', shareParts.join(', '));
@@ -190,7 +161,7 @@ async function exportFullBackup() {
     });
     const zipBlob = await zip.createZip(entries);
     const filename = `poglyad-full-backup-${localDateStamp()}.zip`;
-    const shareText = `Poglyad — слова, спорт, вес и аудио: ${wordCount(cards.length)}, аудиофайлов: ${manifest.length}`;
+    const shareText = `Poglyad — слова, спорт, вес и аудио: ${wordCount(PG.getModule('words').getCount())}, аудиофайлов: ${manifest.length}`;
     const result = await saveExportBlob(zipBlob, filename, 'application/zip', 'Полная резервная копия Poglyad', shareText);
     if (result === 'cancelled') return;
     markBackupDone();
@@ -399,12 +370,14 @@ function showImportDialog(data) {
   if (data.hasHealthDomain && data.health) parts.push(`записей веса: ${data.health.weightLogs.length}`);
   if (data.hasAudioManifest) parts.push(`аудиофайлов: ${data.audioRecords.length}`);
   $('#importSummary').textContent = `Файл «${data.fileName}»: ${parts.join(', ')}.`;
-  const hasLocal = cards.length > 0
-    || health.weightLogs.length > 0
-    || health.settings.targetWeight !== null
-    || !!(sport && sport.days && Object.keys(sport.days).length);
+  const wordsModule = PG.getModule('words');
+  const sportModule = PG.getModule('sport');
+  const localCards = wordsModule.getCount();
+  const hasLocal = wordsModule.hasData()
+    || sportModule.hasSportData()
+    || sportModule.hasHealthData();
   $('#importWarning').textContent = hasLocal
-    ? `В текущей базе ${cardCount(cards.length)}. «Объединить» сохранит текущие настройки, расписание и напоминания, а совпадения обновит по более свежим данным; записи веса объединятся по датам. «Перезаписать» заменит базу данными из файла.`
+    ? `В текущей базе ${cardCount(localCards)}. «Объединить» сохранит текущие настройки, расписание и напоминания, а совпадения обновит по более свежим данным; записи веса объединятся по датам. «Перезаписать» заменит базу данными из файла.`
     : 'Текущая база пуста. «Объединить» и «Перезаписать» дадут почти одинаковый результат.';
   const dialog = $('#importDialog');
   stopPlayback();
@@ -495,28 +468,15 @@ function mergeImport() {
   pendingImport = null;
   $('#importDialog').close();
 
-  const result = mergeCardLists(cards, data.cards);
-  cards = result.cards;
-  saveCards();
-  if (data.activity.length) {
-    const merged = mergeActivityRecords(data.activity, new Set(data.missingLearnedDates || []));
-    backfillLearnedCounts(merged.backfillDates);
-    persistActivityRecords(activityList(), { replace: true });
-  }
-  if (data.sport) {
-    mergeSportData(data.sport);
-    saveSport();
-  }
-  if (data.health) {
-    mergeHealthData(data.health);
-  }
+  const result = PG.getModule('words').applyBackup(data, 'merge');
+  PG.getModule('sport').applyBackup(data, 'merge');
   if (data.audioRecords.length) {
     importAudioRecordsWithMerge(data.audioRecords).catch(error => {
       console.warn('Не удалось импортировать аудио:', error);
       toast('Часть аудио не удалось сохранить на устройстве', 'error', 4000);
     });
   }
-  afterBulkChange();
+  PG.afterDataChange();
   const parts = [`добавлено ${result.added}`, `обновлено ${result.updated}`];
   if (data.activity.length) parts.push(`дней активности: ${data.activity.length}`);
   if (data.sport) parts.push(`дней спорта: ${Object.keys(data.sport.days).length}`);
@@ -572,16 +532,12 @@ function replaceImport() {
   const audioNote = data.hasAudioManifest ? ' Аудиофайлы будут заменены данными из архива.' : ' Аудио карточек для оставшихся слов сохранится.';
   openConfirm(
     'Перезаписать базу?',
-    `Текущие карточки (${cardCount(cards.length)}) будут заменены данными из файла (${cardCount(data.cards.length)}).${sportNote}${healthNote}${audioNote} Рекомендуем сначала сохранить копию.`,
+    `Текущие карточки (${cardCount(PG.getModule('words').getCount())}) будут заменены данными из файла (${cardCount(data.cards.length)}).${sportNote}${healthNote}${audioNote} Рекомендуем сначала сохранить копию.`,
     'Перезаписать',
     async () => {
-      cards = data.cards.map(card => ({ ...card }));
-      saveCards();
-      if (data.activity.length || data.hasActivityDomain) {
-        replaceActivityRecords(data.activity);
-        backfillLearnedCounts(new Set(data.missingLearnedDates || []));
-        persistActivityRecords(activityList(), { replace: true });
-      }
+      const wordsModule = PG.getModule('words');
+      const sportModule = PG.getModule('sport');
+      wordsModule.applyBackup(data, 'replace');
       // Аудио заменяем до применения настроек, чтобы новый режим «Аудирование»
       // и автоозвучивание учитывали аудио из архива, даже если раньше аудио не было.
       let audioRecords = data.audioRecords;
@@ -596,17 +552,9 @@ function replaceImport() {
         meta.trainingMode = (data.settings.trainingMode === 'listening' && audioReady) ? 'listening' : 'normal';
         saveMeta();
       }
-      if (data.sport) {
-        sport = normalizeSportData(data.sport, null);
-        saveSport();
-        scheduleEditorBuilt = false;
-        scheduleEditorDirty = false;
-      }
-      if (data.hasHealthDomain) {
-        applyHealthReplacement(data.health);
-      }
-      afterBulkChange();
-      const replacedParts = [cardCount(cards.length)];
+      sportModule.applyBackup(data, 'replace');
+      PG.afterDataChange();
+      const replacedParts = [cardCount(wordsModule.getCount())];
       if (data.hasHealthDomain) replacedParts.push(`записей веса: ${health.weightLogs.length}`);
       toast(`База заменена: ${replacedParts.join(', ')}`, 'success', 3500);
     },
@@ -615,11 +563,5 @@ function replaceImport() {
 }
 
 function afterBulkChange() {
-  current = null;
-  queue = [];
-  sessionRated = 0;
-  scheduleEditorBuilt = false;
-  scheduleEditorDirty = false;
-  updateAll();
-  if (!$('#view-study').hidden) startStudy(studyMode);
+  if (typeof PG.afterDataChange === 'function') PG.afterDataChange();
 }

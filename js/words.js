@@ -1804,3 +1804,74 @@ function askDelete(card) {
     true
   );
 }
+
+/* ===== Контракт модуля «Слова» ===== */
+function backupSettingsSnapshot() {
+  return {
+    theme: meta.theme,
+    autoSpeak: meta.autoSpeak === true,
+    trainingMode: meta.trainingMode === 'listening' ? 'listening' : 'normal'
+  };
+}
+
+PG.registerModule({
+  id: 'words',
+  title: 'Слова',
+  icon: 'Aa',
+  tabs: [
+    { id: 'study', label: 'Учить', icon: '▣' },
+    { id: 'cards', label: 'Слова', icon: '☰' },
+    { id: 'add', label: 'Добавить', icon: '＋', action: 'add' },
+    { id: 'settings', label: 'Настройки', icon: '⚙' }
+  ],
+  getCount() { return cards.length; },
+  hasData() { return cards.length > 0; },
+  getBadge() {
+    const due = dueTotal();
+    return due > 0 ? `${due} к повторению` : 'Всё повторено';
+  },
+  refresh() {
+    updateStats();
+    const listView = $('#view-cards');
+    if (listView && !listView.hidden) renderList();
+    renderStreak();
+    updateTrainingModeUI();
+  },
+  getBackupData(options = {}) {
+    const vocabulary = {
+      learnedCriterion: {
+        minIntervalDays: LEARNED_MIN_INTERVAL,
+        minRepetition: LEARNED_MIN_REPETITION
+      },
+      cards: cards.map(card => ({ ...card })),
+      activityLog: activityList()
+    };
+    if (Array.isArray(options.audioManifest)) vocabulary.audio = options.audioManifest;
+    return {
+      count: cards.length,
+      settings: backupSettingsSnapshot(),
+      data: vocabulary
+    };
+  },
+  applyBackup(data, mode = 'merge') {
+    if (mode === 'replace') {
+      cards = data.cards.map(card => ({ ...card }));
+      saveCards();
+      if (data.activity.length || data.hasActivityDomain) {
+        replaceActivityRecords(data.activity);
+        backfillLearnedCounts(new Set(data.missingLearnedDates || []));
+        persistActivityRecords(activityList(), { replace: true });
+      }
+      return { added: 0, updated: 0 };
+    }
+    const result = mergeCardLists(cards, data.cards);
+    cards = result.cards;
+    saveCards();
+    if (data.activity.length) {
+      const merged = mergeActivityRecords(data.activity, new Set(data.missingLearnedDates || []));
+      backfillLearnedCounts(merged.backfillDates);
+      persistActivityRecords(activityList(), { replace: true });
+    }
+    return result;
+  }
+});

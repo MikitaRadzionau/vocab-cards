@@ -2,7 +2,7 @@
   "id": "./",
   "name": "Poglyad",
   "short_name": "Poglyad",
-  "description": "Poglyad — офлайн-тренажёр английских слов, спорт, привычки и дневник веса с резервными копиями.",
+  "description": "Poglyad — офлайн-тренажёр английских слов, спорт, подготовка к экзаменам, привычки и дневник веса с резервными копиями.",
   "start_url": "./index.html",
   "scope": "./",
   "display": "standalone",
@@ -23,7 +23,7 @@
     {
       "name": "Учить слова",
       "short_name": "Учить",
-      "description": "Открыть тренировку",
+      "description": "Открыть тренировку слов",
       "url": "./index.html?tab=study",
       "icons": [{ "src": "./icons/icon-192.png", "sizes": "192x192", "type": "image/png" }]
     },
@@ -39,6 +39,13 @@
       "short_name": "Спорт",
       "description": "Открыть тренировку, планку, привычки и дневник веса",
       "url": "./index.html?tab=sport",
+      "icons": [{ "src": "./icons/icon-192.png", "sizes": "192x192", "type": "image/png" }]
+    },
+    {
+      "name": "Экзамены",
+      "short_name": "Экзамены",
+      "description": "Открыть подготовку к экзаменам",
+      "url": "./index.html?tab=exams",
       "icons": [{ "src": "./icons/icon-192.png", "sizes": "192x192", "type": "image/png" }]
     }
   ]

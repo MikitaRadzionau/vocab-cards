@@ -80,11 +80,22 @@ let weightFormToday = '';
 
 /* ===== Обработчики событий ===== */
 function bindEvents() {
-  $$('.tabbar [data-tab]').forEach(button => {
-    button.addEventListener('click', () => showTab(button.dataset.tab));
+  $('#tabbar')?.addEventListener('click', event => {
+    const button = event.target instanceof Element ? event.target.closest('[data-tab]') : null;
+    if (!button) return;
+    showTab(button.dataset.tab);
   });
+  $('#hubBackBtn')?.addEventListener('click', () => PG.goHub());
+  window.addEventListener('popstate', () => PG.handlePopState());
 
   document.addEventListener('click', event => {
+    if (!(event.target instanceof Element)) return;
+    const openModuleBtn = event.target.closest('[data-open-module]');
+    if (openModuleBtn) {
+      event.preventDefault();
+      PG.openModule(openModuleBtn.dataset.openModule);
+      return;
+    }
     const addButton = event.target.closest('[data-action="add"]');
     if (addButton) {
       event.preventDefault();
@@ -197,7 +208,7 @@ function bindEvents() {
   document.addEventListener('keydown', event => {
     if (event.defaultPrevented) return;
     if (event.target instanceof Element && event.target.closest('input, textarea, select, button, a, [contenteditable="true"]')) return;
-    if ($('#view-study').hidden || $$('dialog[open]').length) return;
+    if (PG.currentModule !== 'words' || PG.currentView !== 'study' || $('#view-study').hidden || $$('dialog[open]').length) return;
 
     if (event.code === 'Space' || event.key === 'Enter') {
       event.preventDefault();
@@ -324,15 +335,11 @@ function bindEvents() {
     if (weightResizeTimer) clearTimeout(weightResizeTimer);
     weightResizeTimer = setTimeout(() => {
       weightResizeTimer = null;
-      const sportHost = $('#moreSport');
-      if (sportHost && !sportHost.hidden) renderWeightChart();
+      if (PG.currentModule === 'sport' && PG.currentView === 'stats') renderWeightChart();
     }, 120);
   });
 
   /* Спорт и привычки */
-  $$('#moreTabs [data-more-tab]').forEach(button => {
-    button.addEventListener('click', () => setMoreTab(button.dataset.moreTab));
-  });
   $('#sportTodayNote')?.addEventListener('input', event => setSportNote(localDateStamp(), event.target.value));
   $('#sportTodayStretch')?.addEventListener('change', event => setSportHabit(localDateStamp(), 'stretch', event.target.checked));
   $('#sportTodayPlank')?.addEventListener('change', event => setSportHabit(localDateStamp(), 'plank', event.target.checked));
@@ -419,7 +426,7 @@ function bindEvents() {
     updateBackupBanner();
     renderStreak();
     renderSport();
-    if (!$('#view-study').hidden && (dayChanged || !current) && $$('dialog[open]').length === 0) startStudy(studyMode);
+    if (PG.currentModule === 'words' && PG.currentView === 'study' && !$('#view-study').hidden && (dayChanged || !current) && $$('dialog[open]').length === 0) startStudy(studyMode);
   });
 }
 
@@ -438,19 +445,7 @@ async function init() {
   renderStreak();
   renderSport();
   registerServiceWorker();
-
-  const params = new URLSearchParams(window.location.search);
-  const tab = params.get('tab');
-  if (tab === 'add') {
-    showTab('study');
-    window.setTimeout(() => openWordDialog(), 120);
-  } else if (tab === 'cards') {
-    showTab('cards');
-  } else if (tab === 'settings' || tab === 'sport') {
-    showTab('settings', { moreTab: tab === 'sport' ? 'sport' : 'words' });
-  } else {
-    showTab('study');
-  }
+  if (typeof PG.startRouter === 'function') PG.startRouter();
 }
 
 init();

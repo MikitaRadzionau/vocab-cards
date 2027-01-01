@@ -1403,17 +1403,17 @@ function updateSportIndicators() {
   if (pending.workoutPending) pendingBits.push('тренировка');
   if (pending.plankPending) pendingBits.push('планка');
   const hint = pendingBits.length ? `На сегодня: ${pendingBits.join(', ')}` : '';
-  for (const id of ['settingsTabDot', 'sportTabDot']) {
-    const dot = document.getElementById(id);
-    if (dot) {
-      dot.hidden = pending.count === 0;
-      dot.title = hint;
-    }
+  const dot = document.getElementById('sportTabDot');
+  if (dot) {
+    dot.hidden = pending.count === 0;
+    dot.title = hint;
   }
-  const settingsTab = $('.tabbar [data-tab="settings"]');
-  if (settingsTab) {
-    settingsTab.setAttribute('aria-label', pending.count ? `Ещё, есть задачи на сегодня: ${hint}` : 'Ещё');
+  const todayTab = $('.tabbar [data-tab="today"]');
+  if (todayTab) {
+    todayTab.setAttribute('aria-label', pending.count ? `Сегодня, есть задачи на сегодня: ${hint}` : 'Сегодня');
+    todayTab.title = hint;
   }
+  if (typeof PG.refreshBadges === 'function') PG.refreshBadges();
   if (lastAppBadgeCount !== pending.count) {
     lastAppBadgeCount = pending.count;
     try {
@@ -1870,3 +1870,106 @@ function exportPlankIcs() {
   downloadBlob(new Blob([buildPlankIcs()], { type: 'text/calendar;charset=utf-8' }), `plank-${localDateStamp()}.ics`);
   toast('Файл .ics планки сохранён', 'success', 3000);
 }
+
+/* ===== Контракт модуля «Спорт» ===== */
+function backupHealthSettingsSnapshot() {
+  return {
+    weightCheckpointMode: health.settings.weightCheckpointMode,
+    checkpointDayOfWeek: health.settings.checkpointDayOfWeek,
+    targetWeight: health.settings.targetWeight
+  };
+}
+
+function backupSportSnapshot() {
+  const snapshot = cloneSportData(sport);
+  delete snapshot.plankTime;
+  return snapshot;
+}
+
+function sportHubBadge() {
+  const today = localDateStamp();
+  const day = sport.days[today] || null;
+  const workouts = effectiveWorkoutsFor(today);
+  let workoutLabel;
+  if (workouts.length) {
+    if (day && day.done) {
+      workoutLabel = 'Тренировка ✓';
+    } else {
+      const time = workouts[0].time ? ` ${workouts[0].time}` : '';
+      workoutLabel = `Тренировка${time}`;
+    }
+  } else if (day && day.movedOut) {
+    workoutLabel = 'Тренировка перенесена';
+  } else {
+    workoutLabel = 'Отдых';
+  }
+  const plankLabel = day && day.plank ? 'Планка ✓' : 'Планка —';
+  return `${plankLabel} · ${workoutLabel}`;
+}
+
+PG.registerModule({
+  id: 'sport',
+  title: 'Спорт',
+  icon: '◆',
+  tabs: [
+    { id: 'today', label: 'Сегодня', icon: '✓' },
+    { id: 'schedule', label: 'Расписание', icon: '▦' },
+    { id: 'stats', label: 'Статистика', icon: '≋' }
+  ],
+  hasSportData() {
+    return !!(sport && sport.days && Object.keys(sport.days).length > 0);
+  },
+  hasHealthData() {
+    return health.weightLogs.length > 0 || health.settings.targetWeight !== null;
+  },
+  hasData() {
+    return this.hasSportData() || this.hasHealthData();
+  },
+  getBadge() {
+    return sportHubBadge();
+  },
+  refresh() {
+    renderSport();
+  },
+  getBackupData() {
+    return {
+      hasSportData: this.hasSportData(),
+      hasHealthData: this.hasHealthData(),
+      settings: {
+        sport: {
+          reminders: {
+            plankTime: normalizeSportTime(sport.plankTime, DEFAULT_PLANK_TIME)
+          }
+        },
+        health: backupHealthSettingsSnapshot()
+      },
+      data: {
+        sport: backupSportSnapshot(),
+        health: {
+          weightLogs: health.weightLogs.map(log => JSON.parse(JSON.stringify(log)))
+        }
+      }
+    };
+  },
+  applyBackup(data, mode = 'merge') {
+    if (mode === 'replace') {
+      if (data.sport) {
+        sport = normalizeSportData(data.sport, null);
+        saveSport();
+        scheduleEditorBuilt = false;
+        scheduleEditorDirty = false;
+      }
+      if (data.hasHealthDomain) {
+        applyHealthReplacement(data.health);
+      }
+      return;
+    }
+    if (data.sport) {
+      mergeSportData(data.sport);
+      saveSport();
+    }
+    if (data.health) {
+      mergeHealthData(data.health);
+    }
+  }
+});

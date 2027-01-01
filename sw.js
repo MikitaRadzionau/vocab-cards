@@ -1,6 +1,6 @@
 // Офлайн-кэш. При изменении файлов увеличьте версию в CACHE и ASSET_VERSION.
-const CACHE = 'poglyad-v15';
-const ASSET_VERSION = '2.7';
+const CACHE = 'poglyad-v16';
+const ASSET_VERSION = '2.8';
 const ASSETS = [
   './',
   './index.html',

@@ -92,6 +92,27 @@ const speechSupported = (() => {
 const $ = (sel, root = document) => root.querySelector(sel);
 const $$ = (sel, root = document) => Array.from(root.querySelectorAll(sel));
 
+/* ===== Контракт модулей ===== */
+const PG = window.PG = window.PG || {};
+if (!(PG.modules instanceof Map)) PG.modules = new Map();
+if (typeof PG.registerModule !== 'function') {
+  PG.registerModule = function registerModule(def) {
+    if (!def || !def.id) return def;
+    PG.modules.set(def.id, def);
+    return def;
+  };
+}
+if (typeof PG.getModule !== 'function') {
+  PG.getModule = function getModule(id) {
+    return PG.modules.get(id) || null;
+  };
+}
+if (typeof PG.listModules !== 'function') {
+  PG.listModules = function listModules() {
+    return Array.from(PG.modules.values());
+  };
+}
+
 /* ===== Утилиты ===== */
 function storageGet(key) {
   try { return localStorage.getItem(key); } catch { return null; }
