@@ -27,7 +27,7 @@
 <link rel="manifest" href="./manifest.webmanifest">
 <link rel="icon" type="image/png" sizes="192x192" href="./icons/icon-192.png">
 <link rel="apple-touch-icon" href="./icons/icon-192.png">
-<link rel="stylesheet" href="./style.css?v=2.6">
+<link rel="stylesheet" href="./style.css?v=2.7">
 <title>Poglyad — слова, спорт и вес</title>
 </head>
 <body>
@@ -423,7 +423,7 @@
       <button type="button" id="installBtn" class="btn secondary block" hidden>Установить на устройство</button>
       <p class="muted small-text">Работает офлайн. Данные хранятся только на этом устройстве — делайте резервные копии.</p>
       <p class="muted small-text">На iPhone установка: «Поделиться» → «На экран „Домой“».</p>
-      <p class="muted small-text">Версия 2.6 · Poglyad: слова, спорт, привычки и дневник веса</p>
+      <p class="muted small-text">Версия 2.7 · Poglyad: слова, спорт, привычки и дневник веса</p>
     </div>
   </section>
 </main>
@@ -521,7 +521,14 @@
 <div id="toastHost" class="toast-host" aria-live="polite" aria-atomic="true"></div>
 
 <noscript><p class="noscript">Для работы приложения нужен JavaScript.</p></noscript>
-<script src="./backup-zip.js?v=2.6"></script>
-<script src="./app.js?v=2.6"></script>
+<script defer src="./backup-zip.js?v=2.7"></script>
+<script defer src="./js/core.js?v=2.7"></script>
+<script defer src="./js/storage.js?v=2.7"></script>
+<script defer src="./js/backup.js?v=2.7"></script>
+<script defer src="./js/words.js?v=2.7"></script>
+<script defer src="./js/sport.js?v=2.7"></script>
+<script defer src="./js/exams.js?v=2.7"></script>
+<script defer src="./js/launcher.js?v=2.7"></script>
+<script defer src="./js/app.js?v=2.7"></script>
 </body>
 </html>

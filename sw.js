@@ -1,12 +1,19 @@
 // Офлайн-кэш. При изменении файлов увеличьте версию в CACHE и ASSET_VERSION.
-const CACHE = 'poglyad-v14';
-const ASSET_VERSION = '2.6';
+const CACHE = 'poglyad-v15';
+const ASSET_VERSION = '2.7';
 const ASSETS = [
   './',
   './index.html',
   `./style.css?v=${ASSET_VERSION}`,
-  `./app.js?v=${ASSET_VERSION}`,
   `./backup-zip.js?v=${ASSET_VERSION}`,
+  `./js/core.js?v=${ASSET_VERSION}`,
+  `./js/storage.js?v=${ASSET_VERSION}`,
+  `./js/backup.js?v=${ASSET_VERSION}`,
+  `./js/words.js?v=${ASSET_VERSION}`,
+  `./js/sport.js?v=${ASSET_VERSION}`,
+  `./js/exams.js?v=${ASSET_VERSION}`,
+  `./js/launcher.js?v=${ASSET_VERSION}`,
+  `./js/app.js?v=${ASSET_VERSION}`,
   './manifest.webmanifest',
   './icons/icon-192.png',
   './icons/icon-512.png'
